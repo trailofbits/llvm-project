@@ -1295,7 +1295,8 @@ void AArch64FrameLowering::emitZeroCallUsedRegs(
     BitVector VerifiedRegs = GPRsToZero;
     VerifiedRegs |= FPRsToZero;
     for (MachineInstr &MI : make_range(MBBI, MBB.end()))
-      if (isOrdinaryZeroizeReturn(MI) || isAArch64ZeroizeShadowResume(MI))
+      if (isOrdinaryZeroizeReturn(MI) || isAArch64ZeroizeShadowResume(MI) ||
+          isAArch64ZeroizeCarrierResume(MI))
         recordAArch64ZeroizationObligation(MI, VerifiedRegs, RegsToZero, Live);
   }
 
