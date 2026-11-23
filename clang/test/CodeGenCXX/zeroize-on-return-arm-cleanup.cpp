@@ -9,7 +9,10 @@
 // RUN: %{compile} -S -mthumb -fno-omit-frame-pointer -o - | FileCheck %s --check-prefixes=FP,FP-THUMB
 // RUN: %clang --target=armv7-linux-gnueabihf -mfpu=neon -O0 -marm -mllvm -verify-machineinstrs %s -S -o - | FileCheck %s --check-prefixes=FP,FP-ARM
 // RUN: %clang --target=armv7-linux-gnueabihf -mfpu=neon -O0 -mthumb -mllvm -verify-machineinstrs %s -S -o - | FileCheck %s --check-prefixes=FP,FP-THUMB
-// RUN: not %{compile} -S -DWITH_CATCH -o %t.s 2>&1 | FileCheck %s --check-prefix=REJECT
+// RUN: %{compile} -S -marm -DWITH_CATCH -o - | FileCheck %s
+// RUN: %{compile} -S -mthumb -DWITH_CATCH -o - | FileCheck %s
+// RUN: not %{compile} -S -DWITH_CATCH -ffixed-r9 -o %t.s 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=REJECT
 // RUN: %{compile} -S -DCATCH_RETURN_ONLY -o - | FileCheck %s --check-prefix=ORDINARY
 
 #ifdef NO_THROW
