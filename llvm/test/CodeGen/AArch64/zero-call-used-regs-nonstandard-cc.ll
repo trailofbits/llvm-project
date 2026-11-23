@@ -1,23 +1,30 @@
 ; RUN: llc -mtriple=aarch64-linux-gnu -verify-machineinstrs %s -o - \
-; RUN:   | FileCheck %s --check-prefixes=CHECK,NORMAL
+; RUN:   | FileCheck %s --check-prefixes=CHECK,NORMAL,UNRESERVED
 ; RUN: llc -mtriple=aarch64-linux-gnu -mattr=+reserve-x20 -verify-machineinstrs %s -o %t.reserved
-; RUN: FileCheck %s --input-file=%t.reserved
+; RUN: FileCheck %s --input-file=%t.reserved --check-prefixes=CHECK,NORMAL
 ; RUN: FileCheck %s --input-file=%t.reserved --check-prefix=RESERVED
+; RUN: llc -mtriple=aarch64-linux-gnu -mattr=+call-saved-x9 -verify-machineinstrs %s -o %t.call-saved
+; RUN: FileCheck %s --input-file=%t.call-saved --check-prefixes=CHECK,UNRESERVED
+; RUN: FileCheck %s --input-file=%t.call-saved --check-prefix=PRESERVE
 
 ; The final per-function CSR list, rather than the usual AAPCS list, determines
 ; which registers are call-used. Return values must still survive the clearing.
 ; A reserved register is not call-used under any convention and stays untouched.
-; RESERVED is checked on its own: a NOT pattern does not cover the inside of a
-; DAG group.
+; Test the reserved-register and custom callee-saved cases separately.
+; Their NOT checks cover the whole function body, including the DAG group.
 
 define preserve_nonecc i64 @preserve_none() "zero-call-used-regs"="all-gpr" {
 ; RESERVED-LABEL: preserve_none:
 ; RESERVED-NOT: x20
 ; RESERVED: ret
 ; CHECK-LABEL: preserve_none:
+; PRESERVE-LABEL: preserve_none:
+; PRESERVE-NOT: mov {{[wx]}}9, #0
+; PRESERVE: ret
 ; CHECK-DAG: mov w0, #42
+; NORMAL-DAG: mov x9, #0
 ; CHECK-DAG: mov x19, #0
-; NORMAL-DAG: mov x20, #0
+; UNRESERVED-DAG: mov x20, #0
 ; CHECK-DAG: mov x21, #0
 ; CHECK-DAG: mov x22, #0
 ; CHECK-DAG: mov x23, #0
