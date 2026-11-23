@@ -1,7 +1,10 @@
 ; RUN: llc -mtriple=aarch64-linux-gnu -mattr=+sme2 -verify-machineinstrs %s -o - \
 ; RUN:   | FileCheck %s --check-prefixes=CHECK,SME
-; RUN: llc -mtriple=aarch64-linux-gnu -mattr=+sme2,+sve -verify-machineinstrs %s -o - \
+; RUN: llc -mtriple=aarch64-linux-gnu -mattr=+sme2,+sve,+sme-fa64 -verify-machineinstrs %s -o - \
 ; RUN:   | FileCheck %s --check-prefixes=CHECK,SVE
+
+; The SVE variant needs FA64 to clear FFR at streaming exits.
+; The SME-only variant still exercises the path without FA64.
 
 ; A streaming function returns in streaming mode, where SVE instructions are
 ; usable. _Unwind_Resume has a non-streaming interface. Without SVE, clear
@@ -39,14 +42,16 @@ lpad:
 define i64 @all_regs(i64 %value) "zero-call-used-regs"="all" "aarch64_pstate_sm_enabled" personality ptr @__gxx_personality_v0 {
 ; CHECK-LABEL: all_regs:
 ; CHECK: mov z0.d, #0
-; CHECK: pfalse p15.b
+; CHECK-DAG: pfalse p15.b
+; SVE-DAG: wrffr p0.b
 ; CHECK: ret
 ; CHECK: bl cleanup
 ; SME-NOT: {{SVCR|z[0-9]+\.d|pfalse}}
 ; SME: fmov d0, xzr
 ; SME-NOT: {{SVCR|z[0-9]+\.d|pfalse}}
 ; SVE: mov z0.d, #0
-; SVE: pfalse p15.b
+; SVE-DAG: pfalse p15.b
+; SVE-DAG: wrffr p0.b
 ; CHECK: bl _Unwind_Resume
 entry:
   invoke void @may_throw() to label %ok unwind label %lpad

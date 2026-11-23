@@ -868,9 +868,11 @@ static MCRegister getRegisterOrZero(MCRegister Reg, bool HasSVE) {
   }
 }
 
-void AArch64FrameLowering::addZeroCallUsedRegsSubRegs(
+void AArch64FrameLowering::addZeroCallUsedRegsCandidates(
     const MachineFunction &MF, BitVector &Candidates) const {
   const auto &STI = MF.getSubtarget<AArch64Subtarget>();
+  if (STI.hasSVE())
+    Candidates.set(AArch64::FFR);
   if (!hasAArch64ZeroizeUpperLaneABI(MF))
     return;
 
@@ -1093,6 +1095,33 @@ emitStreamingOnlyPredicateClears(const BitVector &PredicatesToZero,
   return Tail;
 }
 
+static bool prepareFFRClear(const MachineFunction &MF, LiveRegUnits Live,
+                            BitVector &PredicatesToZero,
+                            MCRegister &FFRScratch) {
+  const auto &STI = MF.getSubtarget<AArch64Subtarget>();
+  auto Diagnose = [&](StringRef Message) {
+    MF.getFunction().getContext().diagnose(
+        DiagnosticInfoUnsupported{MF.getFunction(), Message});
+    return false;
+  };
+  if (!STI.isSVEAvailable())
+    return Diagnose("\"zero-call-used-regs\" cannot clear FFR in streaming "
+                    "mode without SME FA64");
+
+  for (const MCPhysReg *CS = MF.getRegInfo().getCalleeSavedRegs(); *CS; ++CS)
+    Live.addReg(*CS);
+  const BitVector Allocatable = STI.getRegisterInfo()->getAllocatableSet(MF);
+  for (MCRegister PReg : AArch64::PPRRegClass) {
+    if (!Allocatable.test(PReg) || !Live.available(PReg))
+      continue;
+    FFRScratch = PReg;
+    PredicatesToZero.set(PReg);
+    return true;
+  }
+  return Diagnose("\"zero-call-used-regs\" cannot clear FFR without "
+                  "overwriting a predicate needed at the exit");
+}
+
 void AArch64FrameLowering::emitZeroCallUsedRegs(
     BitVector RegsToZero, MachineBasicBlock &MBB,
     MachineBasicBlock::iterator MBBI, RegScavenger *) const {
@@ -1110,6 +1139,12 @@ void AArch64FrameLowering::emitZeroCallUsedRegs(
   bool PredicatesOnlyIfStreaming = collectZeroCallUsedRegs(
       MBB, MBBI, RegsToZero, GPRsToZero, FPRsToZero, PredicatesToZero);
 
+  LiveRegUnits Live = getZeroCallUsedRegsExitUnits(MBB, MBBI, TRI);
+  MCRegister FFRScratch;
+  if (RegsToZero.test(AArch64::FFR) &&
+      !prepareFFRClear(MF, Live, PredicatesToZero, FFRScratch))
+    return;
+
   // Check widened writes for live fragments before emitting any clears. A
   // write to a vector register zeroes the rest of its Z register whenever the
   // SVE state is enabled, whichever instruction does it, so check the Z
@@ -1123,7 +1158,8 @@ void AArch64FrameLowering::emitZeroCallUsedRegs(
       ZReg = TRI.getMatchingSuperReg(Reg, AArch64::zsub, &AArch64::ZPRRegClass);
     ClobberedRegs.set(ZReg ? ZReg : Reg);
   }
-  LiveRegUnits Live = getZeroCallUsedRegsExitUnits(MBB, MBBI, TRI);
+  if (FFRScratch)
+    ClobberedRegs.set(AArch64::FFR);
   if (!validateZeroCallUsedRegsWidening(RegsToZero, ClobberedRegs, MF, Live))
     return;
 
@@ -1227,6 +1263,8 @@ void AArch64FrameLowering::emitZeroCallUsedRegs(
 
   for (MCRegister PReg : PredicatesToZero.set_bits())
     BuildMI(*ClearMBB, MBBI, DL, TII.get(AArch64::PFALSE), PReg);
+  if (FFRScratch)
+    BuildMI(*ClearMBB, MBBI, DL, TII.get(AArch64::WRFFR)).addReg(FFRScratch);
 
   if (PredicateMBB)
     fullyRecomputeLiveIns({ClearMBB, PredicateMBB});

@@ -1,7 +1,10 @@
 ; RUN: llc -mtriple=aarch64-linux-gnu -mattr=+sme2 -verify-machineinstrs %s -o - \
 ; RUN:   | FileCheck %s --check-prefixes=CHECK,SME
-; RUN: llc -mtriple=aarch64-linux-gnu -mattr=+sme2,+sve -verify-machineinstrs %s -o - \
+; RUN: llc -mtriple=aarch64-linux-gnu -mattr=+sme2,+sve,+sme-fa64 -verify-machineinstrs %s -o - \
 ; RUN:   | FileCheck %s --check-prefixes=CHECK,SVE
+
+; The SVE variant needs FA64 to clear FFR at streaming exits.
+; The SME-only variant still exercises the path without FA64.
 
 ; A locally streaming function returns in non-streaming mode. SVE instructions
 ; are only legal at that exit when the target has SVE itself. Without SVE,
@@ -34,7 +37,8 @@ define i64 @all_regs(i64 %value) "zero-call-used-regs"="all" "aarch64_pstate_sm_
 ; SVE: mov z0.d, #0
 ; SVE: mov z31.d, #0
 ; SVE: pfalse p0.b
-; SVE: pfalse p15.b
+; SVE-DAG: pfalse p15.b
+; SVE-DAG: wrffr p0.b
 ; CHECK: ret
   call void @streaming_callee()
   ret i64 %value
@@ -78,7 +82,8 @@ define void @compatible_all() "zero-call-used-regs"="all" "aarch64_pstate_sm_com
 ; SME: mov x[[SCRATCH]], #0
 ; SVE-NOT: SVCR
 ; SVE: pfalse p0.b
-; SVE: pfalse p15.b
+; SVE-DAG: pfalse p15.b
+; SVE-DAG: wrffr p0.b
 ; CHECK: ret
   ret void
 }
@@ -113,7 +118,8 @@ define void @compatible_asm_exit(i64 %value) "zero-call-used-regs"="all" "aarch6
 ; SME: mov x[[SCRATCH]], #0
 ; SVE-NOT: SVCR
 ; SVE: pfalse p0.b
-; SVE: pfalse p15.b
+; SVE-DAG: pfalse p15.b
+; SVE-DAG: wrffr p0.b
 ; CHECK: b sink
   call void asm sideeffect "b sink", "{x0}"(i64 %value)
   unreachable
