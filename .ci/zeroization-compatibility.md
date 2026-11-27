@@ -49,7 +49,8 @@ receives incorrect compiler output fails its original FileCheck expectations.
 The gate requires a fresh JSON report containing exactly the six expected names,
 each once, each `PASS`. Skipped, unsupported, expected-failure, missing or duplicate
 results fail. Lit and FileCheck environment overrides are removed so filters,
-shards or `--no-execute` cannot create a misleading pass.
+shards or `--no-execute` cannot create a misleading pass. `CLANG` is removed as
+well, so lit runs the configured build's compiler and not an inherited one.
 
 The fork workflow runs the gate before the full suites and uploads its JSON and
 logs. The gate uses the project's stdlib Python test convention and adds no package

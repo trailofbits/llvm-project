@@ -119,13 +119,15 @@ class CompatibilityGateTest(unittest.TestCase):
         self.write_results(self.passing_results())
 
         def execute(command, *, env, check):
-            for key in ("LIT_OPTS", "LIT_FILTER", "LIT_NUM_SHARDS", "FILECHECK_OPTS"):
-                self.assertNotIn(key, env)
+            removed = ("LIT_OPTS", "LIT_FILTER", "LIT_NUM_SHARDS", "FILECHECK_OPTS", "CLANG")
+            for key in removed:
+                self.assertNotIn(key, sorted(env))
             self.assertFalse(self.report.exists())
             raise FileNotFoundError("missing configured llvm-lit")
 
         overrides = {"LIT_OPTS": "--no-execute", "LIT_FILTER": "none", "LIT_NUM_SHARDS": "2"}
-        with patch.dict("os.environ", overrides | {"FILECHECK_OPTS": "--allow-empty"}):
+        overrides |= {"FILECHECK_OPTS": "--allow-empty", "CLANG": "/usr/bin/clang"}
+        with patch.dict("os.environ", overrides):
             with patch(
                 "check_zeroization_compatibility.subprocess.run", side_effect=execute
             ) as run:

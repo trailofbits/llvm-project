@@ -83,10 +83,11 @@ def run_gate(root: Path, build: Path, report: Path) -> None:
     report.parent.mkdir(parents=True, exist_ok=True)
     report.unlink(missing_ok=True)
     # LIT_OPTS can enable --no-execute; filters and shards can omit fixtures.
+    # CLANG makes lit run that compiler instead of the configured build's.
     environment = {
         key: value
         for key, value in os.environ.items()
-        if not key.startswith("LIT_") and key != "FILECHECK_OPTS"
+        if not key.startswith("LIT_") and key not in ("FILECHECK_OPTS", "CLANG")
     }
     command = [str(build / "bin/llvm-lit"), "-v", "--output", str(report)]
     command.extend(str(root / name) for name in files)
