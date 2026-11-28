@@ -10,7 +10,7 @@ Before the full suites, a dedicated
 [register-zeroing compatibility gate](../../.ci/zeroization-compatibility.md) checks the six frozen
 fixture hashes and requires all six tests to pass with the built compiler.
 Its JSON results and build/test logs are included in the uploaded artifacts. The gate's unit tests
-run before configuration. This is the compatibility part of tracker #60, not #57's semantic verifier.
+run before configuration. This is a compatibility check, not a semantic verifier.
 
 The fork workflow does not require a CLA check.
 `license/cla` is posted by an external integration, not by a workflow in this directory; disabling that status must be done in the integration's repository settings.

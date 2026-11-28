@@ -1,7 +1,6 @@
 # Register-zeroing compatibility baseline
 
-The [tracker #60](https://github.com/trailofbits/vspells-ct-internal-notes/issues/60)
-baseline is frozen at `7932207f03ab3b3ed2fad5ea3fe2298d7e426dce`.
+The baseline is frozen at `7932207f03ab3b3ed2fad5ea3fe2298d7e426dce`.
 The November 14, 2026 decision accepts the documented changes below and replaces
 the original unchanged-assembly criterion with compatibility against this revision.
 The six test files themselves are not changed by the gate.
@@ -54,8 +53,9 @@ well, so lit runs the configured build's compiler and not an inherited one.
 
 The fork workflow runs the gate before the full suites and uploads its JSON and
 logs. The gate uses the project's stdlib Python test convention and adds no package
-dependency. It does not implement the semantic verifier in tracker #57, so it does
-not complete all of #61's verifier/compatibility wiring.
+dependency. It does not implement a semantic verifier for the clearing sequences,
+so it covers only the compatibility half of the planned verifier and compatibility
+wiring.
 
 ## Updating a frozen baseline
 
