@@ -12,4 +12,11 @@
 # RUN: not llc -mtriple=x86_64-linux-gnu -mattr=+sahf,+lvi-cfi -start-after=unpack-mi-bundles -filetype=obj -verify-machineinstrs=0 %t.width.mir -o /dev/null 2>&1 | FileCheck %s
 # RUN: sed 's/^    JMP64r \$rcx.*/    JMP64r $rcx, implicit $rcx/' %t.mir > %t.live.mir
 # RUN: not llc -mtriple=x86_64-linux-gnu -mattr=+sahf,+lvi-cfi -start-after=unpack-mi-bundles -filetype=obj -verify-machineinstrs=0 %t.live.mir -o /dev/null 2>&1 | FileCheck %s
+# Without SAHF the last write to the scratch register is a full-width zero
+# move. A zero immediate is accepted; any other value is not a clear.
+# RUN: llc -mtriple=x86_64-linux-gnu -mattr=+lvi-cfi -O2 -verify-machineinstrs -save-temp-labels -stop-after=unpack-mi-bundles %S/zeroize-lvi-return.ll -o %t.base.mir
+# RUN: llc -mtriple=x86_64-linux-gnu -mattr=+lvi-cfi -start-after=unpack-mi-bundles -filetype=obj -verify-machineinstrs %t.base.mir -o %t.base.o
+# RUN: grep -q '\$rax = frame-destroy MOV64ri32 0' %t.base.mir
+# RUN: sed 's/\$rax = frame-destroy MOV64ri32 0/$rax = frame-destroy MOV64ri32 1/' %t.base.mir > %t.nonzero.mir
+# RUN: not llc -mtriple=x86_64-linux-gnu -mattr=+lvi-cfi -start-after=unpack-mi-bundles -filetype=obj -verify-machineinstrs=0 %t.nonzero.mir -o /dev/null 2>&1 | FileCheck %s
 # CHECK: cannot verify the protected X86 LVI return transfer

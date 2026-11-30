@@ -1,7 +1,5 @@
 {
-  "baseline": "657dd456bef04ccd9f04e48319fe6e0b7c174579",
-  "previous_baseline": "7932207f03ab3b3ed2fad5ea3fe2298d7e426dce",
-  "decision": "Proposed for review. Acceptance of the AArch64 upper-half expectations is pending.",
+  "decision": "Accept the AArch64 upper-half expectations; approved 2026-11-28.",
   "files": {
     "llvm/test/CodeGen/X86/zero-call-used-regs.ll":
       "ce37dce4b723f3bde6d43c63b0f176e3d2e5c2c0f9196ab60c7bbc80bc991811",

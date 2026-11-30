@@ -74,6 +74,11 @@ Makes programs 10x faster by doing Special New Thing.
 * Register clearing now diagnoses widened writes that would overwrite live
   upper register fragments.
 
+* The `zero-call-used-regs` function attribute in its `all` and `used` modes
+  now clears the upper 64 bits of V8 through V15 under the base C calling
+  convention, preserving the callee-saved low halves. Targets with SVE or SME
+  are unchanged.
+
 ### Changes to the AMDGPU Backend
 
 * Replaced `xnack` and `sramecc` target features with `amdgpu.xnack`
@@ -151,6 +156,10 @@ Makes programs 10x faster by doing Special New Thing.
 * Emitted register clears remain live through late machine optimizations.
   AArch64 tail-call authentication can still reuse available scratch registers
   after clearing.
+
+* A return that shares a block with in-function control flow is now moved to
+  its own block before register, stack, or flags clearing. Such a return was
+  previously left uncleared. A return that cannot be separated is diagnosed.
 
 ### Changes to the Metadata Info
 

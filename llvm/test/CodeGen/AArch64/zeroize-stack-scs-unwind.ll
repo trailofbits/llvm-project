@@ -1,6 +1,8 @@
 ; RUN: llc -mtriple=aarch64-linux-android29 -mattr=+reserve-x18 -verify-machineinstrs %s -o - | FileCheck %s --check-prefix=ASM
 ; RUN: llc -mtriple=aarch64-linux-android29 -mattr=+reserve-x18 -verify-machineinstrs -filetype=obj %s -o %t
 ; RUN: llvm-dwarfdump --eh-frame %t | FileCheck %s --check-prefix=CFI
+; RUN: llc -mtriple=aarch64-linux-android29 -mattr=+reserve-x18 -verify-machineinstrs -basic-block-sections=all -filetype=obj %s -o %t-sections
+; RUN: llvm-dwarfdump --eh-frame %t-sections | FileCheck %s --check-prefix=SECTIONS
 ; RUN: not llc -mtriple=aarch64-linux-android28 -mattr=+reserve-x18 %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=REJECT
 ; RUN: not llc -mtriple=aarch64-linux-gnu -mattr=+reserve-x18 %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=REJECT
 ; RUN: not llc -mtriple=aarch64-linux-android29 -mattr=+reserve-x18,+sve %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=REJECT
@@ -59,4 +61,18 @@ unwind:
 ; ASM-NEXT: bl _Unwind_Resume
 
 ; CFI: CFA=WSP+{{[1-9][0-9]*}}: W18=DW_OP_breg18 W18-8, W30=[DW_OP_breg18 W18-8]
+
+; The clearing loop adds a body block and moves the exit into a tail block. In
+; separate sections each starts a new unwind table entry, which must restate
+; the retained frame instead of starting from the entry state. On the return
+; path the body keeps the frame and the tail releases it. On the resume path
+; the body and the tail both keep the frame and the shadow-stack rules.
+; SECTIONS: {{^}}  0x0: CFA=WSP+128{{$}}
+; SECTIONS: {{^}}  0x0: CFA=WSP+128{{$}}
+; SECTIONS-NEXT: {{^}}  0x4: CFA=WSP{{$}}
+; SECTIONS: FDE
+; SECTIONS: FDE
+; SECTIONS: {{^}}  0x0: CFA=WSP+128: W18=DW_OP_breg18 W18-8, W30=[DW_OP_breg18 W18-8]{{$}}
+; SECTIONS: FDE
+; SECTIONS: {{^}}  0x0: CFA=WSP+128: W18=DW_OP_breg18 W18-8, W30=[DW_OP_breg18 W18-8]{{$}}
 ; REJECT: AArch64 stack clearing does not support this frame, calling convention, or exit

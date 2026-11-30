@@ -425,15 +425,49 @@ class AArch64StackClearEmitter {
     return true;
   }
 
+  // The caller's return address stays in the shadow entry at [X18 - 8].
+  static void buildShadowReturnAddressRule(CFIInstBuilder &CFI) {
+    static const char Rule[] = {dwarf::DW_CFA_expression, 30, 2,
+                                static_cast<char>(dwarf::DW_OP_breg18), 0x78};
+    CFI.buildEscape(StringRef(Rule, sizeof(Rule)));
+  }
+
+  void buildRetainedFrameCFA(MachineBasicBlock &At,
+                             MachineBasicBlock::iterator Pos) {
+    unsigned CFI =
+        MF.addFrameInst(createDefCFA(TRI, AArch64::SP, AArch64::SP, Size));
+    BuildMI(At, Pos, DL, TII.get(TargetOpcode::CFI_INSTRUCTION))
+        .addCFIIndex(CFI)
+        .setMIFlag(MachineInstr::FrameDestroy);
+  }
+
+  // A clearing loop adds a body block and moves the exit into a tail block.
+  // Each starts its own unwind table entry when blocks are placed in separate
+  // sections, and CFI fixup treats both as having no frame. The frame stays
+  // allocated until the tail releases it, so restate its rules at the start
+  // of each block. Restored callee-saved registers keep their initial rule.
+  void restateFrameRules(MachineBasicBlock &At,
+                         MachineBasicBlock::iterator Pos) {
+    buildRetainedFrameCFA(At, Pos);
+    // An ordinary return has popped the shadow entry back into LR and X18.
+    if (!UnwindResume)
+      return;
+    CFIInstBuilder CFI(At, Pos, MachineInstr::FrameDestroy);
+    // As in the prologue: the caller's X18 is this frame's X18 minus 8.
+    static const char ShadowPointer[] = {dwarf::DW_CFA_val_expression, 18, 2,
+                                         static_cast<char>(dwarf::DW_OP_breg18),
+                                         0x78};
+    CFI.buildEscape(StringRef(ShadowPointer, sizeof(ShadowPointer)));
+    if (ShadowCallStack)
+      buildShadowReturnAddressRule(CFI);
+  }
+
   void restoreShadowReturnAddress() {
     CFIInstBuilder CFI(MBB, InsertPt, MachineInstr::FrameDestroy);
     if (UnwindResume) {
       // BL overwrites LR. Leave the real frame and its shadow entry in place
       // until the unwinder steps over them. The ordinary save is erased below.
-      static const char Rule[] = {dwarf::DW_CFA_expression, 30, 2,
-                                  static_cast<char>(dwarf::DW_OP_breg18),
-                                  0x78}; // [X18 - 8]
-      CFI.buildEscape(StringRef(Rule, sizeof(Rule)));
+      buildShadowReturnAddressRule(CFI);
       return;
     }
     TFI.emitShadowCallStackPop(MBB, InsertPt, DL);
@@ -446,13 +480,8 @@ class AArch64StackClearEmitter {
   void restore() {
     // An explicit unwind-resume call needs the updated frame rules even for
     // synchronous tables. Ordinary epilogues follow the async CFI policy.
-    if (EmitUnwindCFI) {
-      unsigned CFI =
-          MF.addFrameInst(createDefCFA(TRI, AArch64::SP, AArch64::SP, Size));
-      BuildMI(MBB, InsertPt, DL, TII.get(TargetOpcode::CFI_INSTRUCTION))
-          .addCFIIndex(CFI)
-          .setMIFlag(MachineInstr::FrameDestroy);
-    }
+    if (EmitUnwindCFI)
+      buildRetainedFrameCFA(MBB, InsertPt);
     for (const CalleeSavedInfo &CSI : MFI.getCalleeSavedInfo()) {
       if (CSI.getReg() == AArch64::LR && ShadowCallStack) {
         restoreShadowReturnAddress();
@@ -523,6 +552,12 @@ class AArch64StackClearEmitter {
   }
 
   void finish(MachineBasicBlock &Tail, bool Loop) {
+    MachineBasicBlock *Body = Loop ? Tail.getSinglePredecessor() : nullptr;
+    assert((!Loop || Body) && "Expected a single clearing-loop predecessor");
+    if (Loop && EmitUnwindCFI) {
+      restateFrameRules(*Body, Body->begin());
+      restateFrameRules(Tail, InsertPt);
+    }
     if (!UnwindResume) {
       emitFrameOffset(Tail, InsertPt, DL, AArch64::SP, Ptr, {}, &TII,
                       MachineInstr::FrameDestroy);
@@ -530,11 +565,8 @@ class AArch64StackClearEmitter {
         CFIInstBuilder(Tail, InsertPt, MachineInstr::FrameDestroy)
             .buildDefCFA(AArch64::SP, 0);
     }
-    if (Loop) {
-      MachineBasicBlock *Body = Tail.getSinglePredecessor();
-      assert(Body && "Expected a single clearing-loop predecessor");
+    if (Loop)
       fullyRecomputeLiveIns({&Tail, Body});
-    }
   }
 
 public:

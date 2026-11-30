@@ -107,7 +107,8 @@ static bool hasPublicReturnTransfer(const MachineBasicBlock &MBB,
     if (MO.isReg() && MO.isUse() && TRI.regsOverlap(Scratch, MO.getReg()))
       return false;
   // PEI retains a 32-bit XOR (which clears the full 64-bit register) or a
-  // full-width write at this boundary. Nothing may write between it and POP.
+  // full-width zero move at this boundary. Flags clearing without SAHF ends
+  // with the move. Nothing may write between it and POP.
   MCRegister Low = TRI.getSubReg(Scratch, X86::sub_32bit);
   if (!Retention->readsRegister(Low, nullptr) &&
       !Retention->readsRegister(Scratch, nullptr))
@@ -117,6 +118,9 @@ static bool hasPublicReturnTransfer(const MachineBasicBlock &MBB,
       continue;
     // A retained use is not a proof of a complete clear. Match the last
     // physical definition, including any overlapping subregister write.
+    if (It->getOpcode() == X86::MOV64ri32)
+      return It->getOperand(0).getReg() == Scratch &&
+             It->getOperand(1).isImm() && It->getOperand(1).getImm() == 0;
     return It->getOpcode() == X86::XOR32rr &&
            It->getOperand(0).getReg() == Low &&
            It->getOperand(1).getReg() == Low &&
