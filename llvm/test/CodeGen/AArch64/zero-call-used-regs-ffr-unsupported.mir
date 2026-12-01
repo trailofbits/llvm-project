@@ -4,42 +4,17 @@
 # RUN: sed 's/="all"/="used"/' %t/no-scratch.ll | \
 # RUN:   not llc -mtriple=aarch64-linux-gnu -mattr=+sve -verify-machineinstrs \
 # RUN:   -o /dev/null 2>&1 | FileCheck %s --check-prefix=SCRATCH
-# RUN: llc -mtriple=aarch64-linux-gnu -mattr=+sve,+sme -run-pass=prolog-epilog \
-# RUN:   -verify-machineinstrs %t/streaming.mir -o - 2>&1 | FileCheck %s --check-prefix=STREAM
-# RUN: sed 's/aarch64_pstate_sm_enabled/aarch64_pstate_sm_compatible/' %t/streaming.mir | \
-# RUN:   llc -x=mir -mtriple=aarch64-linux-gnu -mattr=+sve,+sme -run-pass=prolog-epilog \
-# RUN:   -verify-machineinstrs -o - 2>&1 | FileCheck %s --check-prefix=UNKNOWN
-# RUN: sed 's/aarch64_pstate_sm_enabled/aarch64_pstate_sm_compatible/' %t/streaming.mir | \
-# RUN:   not llc -x=mir -mtriple=aarch64-linux-gnu -mattr=+sve -run-pass=prolog-epilog \
-# RUN:   -o /dev/null 2>&1 | FileCheck %s --check-prefix=NOSME
 # RUN: not llc -mtriple=aarch64-linux-gnu -mattr=+sve,+sme -run-pass=prolog-epilog \
-# RUN:   %t/live-flags.mir -o /dev/null 2>&1 | FileCheck %s --check-prefix=FLAGS
+# RUN:   %t/streaming.mir -o /dev/null 2>&1 | FileCheck %s --check-prefix=STREAM
+# RUN: sed 's/aarch64_pstate_sm_enabled/aarch64_pstate_sm_compatible/' %t/streaming.mir | \
+# RUN:   not llc -x=mir -mtriple=aarch64-linux-gnu -mattr=+sve,+sme -run-pass=prolog-epilog \
+# RUN:   -o /dev/null 2>&1 | FileCheck %s --check-prefix=UNKNOWN
 # RUN: llc -mtriple=aarch64-linux-gnu -mattr=+sve,+sme,+sme-fa64 -run-pass=prolog-epilog \
 # RUN:   -verify-machineinstrs %t/streaming.mir -o - | FileCheck %s --check-prefix=FA64
 
 # SCRATCH: error: {{.*}}"zero-call-used-regs" cannot clear FFR without overwriting a predicate needed at the exit
-# Streaming mode without FA64 cannot write FFR, which entering the mode zeroed.
-# The exit clears the predicates and leaves FFR alone.
-# STREAM-NOT: error:
-# STREAM: $p15 = PFALSE
-# STREAM-NOT: WRFFR
-# STREAM: RET_ReallyLR
-# A streaming-compatible exit tests the mode and clears FFR on the
-# non-streaming path only. The register that held SVCR is cleared afterwards.
-# UNKNOWN-NOT: error:
-# UNKNOWN: $[[MODE:x[0-9]+]] = MRS 55826, implicit-def dead $nzcv, implicit $vg
-# UNKNOWN-NEXT: TBNZW $w{{[0-9]+}}, 0, %bb.2
-# UNKNOWN: bb.1
-# UNKNOWN: $[[P:p[0-9]+]] = PFALSE
-# UNKNOWN-NEXT: WRFFR $[[P]], implicit-def $ffr
-# UNKNOWN-NEXT: FAKE_USE implicit $ffr
-# UNKNOWN: bb.2
-# UNKNOWN: $[[MODE]] = MOVZXi 0, 0
-# UNKNOWN-NOT: WRFFR
-# UNKNOWN: RET_ReallyLR
-# Reading the mode needs SME.
-# NOSME: error: {{.*}}"zero-call-used-regs" cannot clear FFR at an exit of unknown streaming mode without SME FA64
-# FLAGS: error: {{.*}}"zero-call-used-regs" cannot clear FFR at an exit of unknown streaming mode without SME {{FA64}}: the streaming mode test would overwrite flags needed at the exit
+# STREAM: error: {{.*}}"zero-call-used-regs" cannot clear FFR in streaming mode without SME FA64
+# UNKNOWN: error: {{.*}}"zero-call-used-regs" cannot clear FFR at an exit of unknown streaming mode without SME FA64
 # FA64: WRFFR $p0, implicit-def $ffr
 
 # All four caller-saved predicates carry results. P4-P15 are callee-saved
@@ -69,19 +44,4 @@ tracksRegLiveness: true
 body: |
   bb.0:
     RET_ReallyLR
-...
-
-# The mode test is modelled as writing NZCV, so it cannot be placed where the
-# flags are needed. Ordinary lowering does not keep NZCV live at an exit.
-#--- live-flags.mir
---- |
-  define void @live_flags() "aarch64_pstate_sm_compatible" "zero-call-used-regs"="all" { ret void }
-...
----
-name: live_flags
-tracksRegLiveness: true
-body: |
-  bb.0:
-    liveins: $nzcv
-    RET_ReallyLR implicit $nzcv
 ...

@@ -2719,18 +2719,13 @@ fn -> other_fn -> other_fn ; fn is norecurse
 
     On AArch64 with SVE, `"all"` selects the first-fault register (FFR), and
     `"used"` selects it when the function uses it. The clear writes FFR from a
-    zeroed caller-saved predicate register. That write is not executable in
-    streaming mode without SME FA64, so the result depends on the mode at the
-    exit:
-
-    - Non-streaming: FFR is cleared.
-    - Streaming without FA64: no clear is emitted. Entering streaming mode
-      zeroes FFR, and only code built with FA64 can write it there.
-    - Either mode, as at a streaming-compatible return: with SME but not FA64,
-      the exit tests the mode and clears FFR on the non-streaming path.
-
-    The request is diagnosed when no predicate register is free, or when the
-    mode is unknown and cannot be tested.
+    zeroed caller-saved predicate register, and the request is diagnosed when
+    none is free. That write is not executable in streaming mode without SME
+    FA64, and a caller or callee built with FA64 can leave FFR set there. A
+    function built without FA64 is therefore diagnosed when FFR is selected at
+    an exit that is, or may be, reached in streaming mode. The exception is an
+    exit that enters streaming mode itself, where the entry has zeroed FFR.
+    Without SVE, FFR is not selected in any mode.
 
 `"zeroize-flags"`
 :   This attribute requests zeroization of the target's non-allocatable
