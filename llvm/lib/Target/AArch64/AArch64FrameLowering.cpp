@@ -1048,6 +1048,42 @@ static bool isNZCVReadFrom(const MachineBasicBlock &MBB,
   });
 }
 
+/// Split \p MBB in front of \p MBBI around a new block that runs only when
+/// PSTATE.SM equals \p RunIfStreaming. Returns that block and the block that
+/// now holds the exit; \p MBBI stays valid and points into the latter.
+/// \p Scratch receives SVCR and must be cleared by the caller afterwards.
+static std::pair<MachineBasicBlock *, MachineBasicBlock *>
+splitOnStreamingMode(bool RunIfStreaming, MCRegister Scratch,
+                     MachineBasicBlock &MBB, MachineBasicBlock::iterator MBBI,
+                     const DebugLoc &DL) {
+  MachineFunction &MF = *MBB.getParent();
+  const AArch64Subtarget &STI = MF.getSubtarget<AArch64Subtarget>();
+  const AArch64RegisterInfo &TRI = *STI.getRegisterInfo();
+  const AArch64InstrInfo &TII = *STI.getInstrInfo();
+
+  MachineBasicBlock *Cond = MF.CreateMachineBasicBlock(MBB.getBasicBlock());
+  MachineBasicBlock *Tail = MF.CreateMachineBasicBlock(MBB.getBasicBlock());
+  MF.insert(std::next(MBB.getIterator()), Cond);
+  MF.insert(std::next(Cond->getIterator()), Tail);
+  Tail->splice(Tail->end(), &MBB, MBBI, MBB.end());
+  Tail->transferSuccessorsAndUpdatePHIs(&MBB);
+  MBB.addSuccessor(Cond);
+  MBB.addSuccessor(Tail);
+  Cond->addSuccessor(Tail);
+
+  // Reading SVCR does not change the flags; MRS only models that it may.
+  BuildMI(MBB, MBB.end(), DL, TII.get(AArch64::MRS), Scratch)
+      .addImm(AArch64SysReg::SVCR)
+      .addReg(AArch64::VG, RegState::Implicit)
+      ->addRegisterDead(AArch64::NZCV, &TRI);
+  BuildMI(MBB, MBB.end(), DL,
+          TII.get(RunIfStreaming ? AArch64::TBZW : AArch64::TBNZW))
+      .addReg(TRI.getSubReg(Scratch, AArch64::sub_32))
+      .addImm(0)
+      .addMBB(Tail);
+  return {Cond, Tail};
+}
+
 /// Clear \p PredicatesToZero on the path where the function returns in
 /// streaming mode. PFALSE is not executable in non-streaming mode without SVE,
 /// so the exit tests PSTATE.SM and branches around the clears. The exit moves
@@ -1060,28 +1096,9 @@ emitStreamingOnlyPredicateClears(const BitVector &PredicatesToZero,
                                  const DebugLoc &DL) {
   MachineFunction &MF = *MBB.getParent();
   const AArch64Subtarget &STI = MF.getSubtarget<AArch64Subtarget>();
-  const AArch64RegisterInfo &TRI = *STI.getRegisterInfo();
   const AArch64InstrInfo &TII = *STI.getInstrInfo();
-
-  MachineBasicBlock *Clear = MF.CreateMachineBasicBlock(MBB.getBasicBlock());
-  MachineBasicBlock *Tail = MF.CreateMachineBasicBlock(MBB.getBasicBlock());
-  MF.insert(std::next(MBB.getIterator()), Clear);
-  MF.insert(std::next(Clear->getIterator()), Tail);
-  Tail->splice(Tail->end(), &MBB, MBBI, MBB.end());
-  Tail->transferSuccessorsAndUpdatePHIs(&MBB);
-  MBB.addSuccessor(Clear);
-  MBB.addSuccessor(Tail);
-  Clear->addSuccessor(Tail);
-
-  // Reading SVCR does not change the flags; MRS only models that it may.
-  BuildMI(MBB, MBB.end(), DL, TII.get(AArch64::MRS), Scratch)
-      .addImm(AArch64SysReg::SVCR)
-      .addReg(AArch64::VG, RegState::Implicit)
-      ->addRegisterDead(AArch64::NZCV, &TRI);
-  BuildMI(MBB, MBB.end(), DL, TII.get(AArch64::TBZW))
-      .addReg(TRI.getSubReg(Scratch, AArch64::sub_32))
-      .addImm(0)
-      .addMBB(Tail);
+  auto [Clear, Tail] =
+      splitOnStreamingMode(/*RunIfStreaming=*/true, Scratch, MBB, MBBI, DL);
 
   // The predicates are only written on this path, so the exit cannot name
   // them. A FAKE_USE in the same block keeps the clears from looking dead.
@@ -1095,18 +1112,104 @@ emitStreamingOnlyPredicateClears(const BitVector &PredicatesToZero,
   return Tail;
 }
 
-static bool prepareFFRClear(const MachineFunction &MF, LiveRegUnits Live,
-                            BitVector &PredicatesToZero,
-                            MCRegister &FFRScratch) {
+namespace {
+/// The streaming mode in which the instructions in front of an exit run.
+enum class ExitStreamingMode { NonStreaming, Streaming, Unknown };
+} // namespace
+
+/// Whether getExitCalleeSMEAttrs can see the interface \p Call calls.
+static bool hasKnownExitCallee(const MachineInstr &Call) {
+  for (const MachineOperand &MO : Call.operands()) {
+    if (MO.isGlobal())
+      return isa<Function>(MO.getGlobal());
+    if (MO.isSymbol())
+      return true;
+  }
+  return false;
+}
+
+static ExitStreamingMode getInterfaceStreamingMode(const SMEAttrs &Attrs) {
+  if (Attrs.hasStreamingInterface())
+    return ExitStreamingMode::Streaming;
+  if (Attrs.hasStreamingCompatibleInterface())
+    return ExitStreamingMode::Unknown;
+  return ExitStreamingMode::NonStreaming;
+}
+
+/// The mode at \p MBBI, which is not always the mode of the function body:
+/// the epilogue of a locally streaming function has left streaming mode in
+/// front of a return, and call lowering has entered the callee's mode in
+/// front of an unwind call.
+static ExitStreamingMode
+getExitStreamingMode(const MachineBasicBlock &MBB,
+                     MachineBasicBlock::const_iterator MBBI) {
+  const MachineFunction &MF = *MBB.getParent();
+  const auto &STI = MF.getSubtarget<AArch64Subtarget>();
+  const bool IsCall = MBBI != MBB.end() && MBBI->isCall();
+  const bool IsReturn = MBBI != MBB.end() && MBBI->isReturn();
+
+  // Changing mode needs SME. Without it every exit runs in the body's mode,
+  // which is still unknown for a streaming-compatible function: its caller
+  // can be streaming on hardware this function was not compiled for.
+  if (STI.hasSME()) {
+    if (IsCall && !IsReturn) {
+      if (!hasKnownExitCallee(*MBBI))
+        return ExitStreamingMode::Unknown;
+      SMEAttrs CalleeAttrs = getExitCalleeSMEAttrs(*MBBI, STI);
+      // A streaming-compatible callee is called without a mode change, so
+      // the body's mode carries through to the call.
+      if (!CalleeAttrs.hasStreamingCompatibleInterface())
+        return getInterfaceStreamingMode(CalleeAttrs);
+    } else {
+      // A return, including a tail call, leaves in the mode of the
+      // function's interface. Without streaming attributes the subtarget
+      // describes the whole function, as it does under -force-streaming.
+      SMEAttrs FnAttrs = MF.getInfo<AArch64FunctionInfo>()->getSMEFnAttrs();
+      if (IsReturn && (FnAttrs.hasStreamingInterfaceOrBody() ||
+                       FnAttrs.hasStreamingCompatibleInterface()))
+        return getInterfaceStreamingMode(FnAttrs);
+    }
+  }
+
+  // The body's mode. A streaming-compatible body that is not locally
+  // streaming runs in the caller's mode.
+  if (STI.isStreaming())
+    return ExitStreamingMode::Streaming;
+  if (STI.isStreamingCompatible())
+    return ExitStreamingMode::Unknown;
+  return ExitStreamingMode::NonStreaming;
+}
+
+static bool prepareFFRClear(const MachineFunction &MF, ExitStreamingMode Mode,
+                            LiveRegUnits Live, BitVector &PredicatesToZero,
+                            MCRegister &FFRScratch,
+                            bool &OnlyIfNonStreaming) {
   const auto &STI = MF.getSubtarget<AArch64Subtarget>();
   auto Diagnose = [&](StringRef Message) {
     MF.getFunction().getContext().diagnose(
         DiagnosticInfoUnsupported{MF.getFunction(), Message});
     return false;
   };
-  if (!STI.isSVEAvailable())
-    return Diagnose("\"zero-call-used-regs\" cannot clear FFR in streaming "
-                    "mode without SME FA64");
+  // WRFFR is not a streaming-compatible instruction. What matters is the mode
+  // where it is inserted, not the mode of the function body.
+  if (!STI.hasSMEFA64()) {
+    // Entering streaming mode zeroes FFR, and without FA64 no instruction
+    // that writes it is executable there, so it is still zero at the exit.
+    // Leave FFRScratch unset: there is nothing to clear. Code built with FA64
+    // that runs in the same streaming region is outside this function's
+    // features, like any other state its target features do not describe.
+    if (Mode == ExitStreamingMode::Streaming)
+      return true;
+    // The same holds on the streaming path of an exit that can be reached
+    // in either mode, so only the non-streaming path needs the clear. Telling
+    // the paths apart reads SVCR, which a target without SME does not have.
+    if (Mode == ExitStreamingMode::Unknown) {
+      if (!STI.hasSME())
+        return Diagnose("\"zero-call-used-regs\" cannot clear FFR at an exit "
+                        "of unknown streaming mode without SME FA64");
+      OnlyIfNonStreaming = true;
+    }
+  }
 
   for (const MCPhysReg *CS = MF.getRegInfo().getCalleeSavedRegs(); *CS; ++CS)
     Live.addReg(*CS);
@@ -1141,9 +1244,14 @@ void AArch64FrameLowering::emitZeroCallUsedRegs(
 
   LiveRegUnits Live = getZeroCallUsedRegsExitUnits(MBB, MBBI, TRI);
   MCRegister FFRScratch;
+  bool FFROnlyIfNonStreaming = false;
   if (RegsToZero.test(AArch64::FFR) &&
-      !prepareFFRClear(MF, Live, PredicatesToZero, FFRScratch))
+      !prepareFFRClear(MF, getExitStreamingMode(MBB, MBBI), Live,
+                       PredicatesToZero, FFRScratch, FFROnlyIfNonStreaming))
     return;
+  // FFR needs SVE, and the predicates need the mode test only without it.
+  assert(!(PredicatesOnlyIfStreaming && FFRScratch) &&
+         "at most one streaming mode test per exit");
 
   // Check widened writes for live fragments before emitting any clears. A
   // write to a vector register zeroes the rest of its Z register whenever the
@@ -1201,8 +1309,9 @@ void AArch64FrameLowering::emitZeroCallUsedRegs(
   // general-purpose register that is cleared below.
   MachineBasicBlock *ClearMBB = &MBB;
   MachineBasicBlock *PredicateMBB = nullptr;
-  if (PredicatesOnlyIfStreaming) {
-    MCRegister Scratch;
+  MCRegister Scratch;
+  const char *Reason = nullptr;
+  if (PredicatesOnlyIfStreaming || FFROnlyIfNonStreaming) {
     for (MCRegister Reg : GPRsToZero.set_bits()) {
       if (Reg != AArch64::FP) {
         Scratch = Reg;
@@ -1211,13 +1320,14 @@ void AArch64FrameLowering::emitZeroCallUsedRegs(
     }
     // Reading SVCR leaves the flags alone, but MRS is modelled as defining
     // NZCV, so the test cannot be placed where the flags are needed.
-    const char *Reason = nullptr;
     if (!Scratch)
       Reason = "no general-purpose register is being cleared that could hold "
                "the streaming mode";
     else if (isNZCVReadFrom(MBB, MBBI, TRI))
       Reason = "the streaming mode test would overwrite flags needed at the "
                "exit";
+  }
+  if (PredicatesOnlyIfStreaming) {
     if (!Reason) {
       ClearMBB = emitStreamingOnlyPredicateClears(PredicatesToZero, Scratch,
                                                   MBB, MBBI, DL);
@@ -1230,6 +1340,32 @@ void AArch64FrameLowering::emitZeroCallUsedRegs(
               Reason});
     }
     PredicatesToZero.reset();
+  }
+
+  // FFR is cleared on the non-streaming path only. The streaming path has no
+  // instruction that could clear it and nothing that could have written it.
+  if (FFROnlyIfNonStreaming) {
+    if (!Reason) {
+      std::tie(PredicateMBB, ClearMBB) = splitOnStreamingMode(
+          /*RunIfStreaming=*/false, Scratch, MBB, MBBI, DL);
+      BuildMI(*PredicateMBB, PredicateMBB->end(), DL, TII.get(AArch64::PFALSE),
+              FFRScratch);
+      BuildMI(*PredicateMBB, PredicateMBB->end(), DL, TII.get(AArch64::WRFFR))
+          .addReg(FFRScratch);
+      // FFR is only written on this path, so the exit cannot name it. A
+      // FAKE_USE in the same block keeps the clear from looking dead.
+      BuildMI(*PredicateMBB, PredicateMBB->end(), DL,
+              TII.get(TargetOpcode::FAKE_USE))
+          .addReg(AArch64::FFR, RegState::Implicit);
+      MF.setHasFakeUses(true);
+    } else {
+      MF.getFunction().getContext().diagnose(DiagnosticInfoUnsupported{
+          MF.getFunction(),
+          Twine("\"zero-call-used-regs\" cannot clear FFR at an exit of "
+                "unknown streaming mode without SME FA64: ") +
+              Reason});
+    }
+    FFRScratch = MCRegister();
   }
 
   // Zero out GPRs.

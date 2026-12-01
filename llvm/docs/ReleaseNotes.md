@@ -73,6 +73,8 @@ Makes programs 10x faster by doing Special New Thing.
 
 * Register clearing now diagnoses widened writes that would overwrite live
   upper register fragments.
+* With SVE, the `"all"` and `"used"` modes of `zero-call-used-regs` now clear
+  the first-fault register (FFR) at exits where it can be written.
 
 ### Changes to the AMDGPU Backend
 
