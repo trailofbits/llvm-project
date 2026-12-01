@@ -283,6 +283,9 @@ private:
     return true;
   }
 
+  bool canZeroCallUsedReg(const MachineFunction &MF,
+                          MCRegister Reg) const override;
+
   bool isZeroCallUsedRegsScratchReg(const MachineFunction &MF,
                                     MCRegister Reg) const override;
 

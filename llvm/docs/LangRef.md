@@ -2671,6 +2671,15 @@ fn -> other_fn -> other_fn ; fn is norecurse
     from clearing. Callee-saved registers, including per-function additions, and
     the target's return-address register remain excluded.
 
+    A register is eligible when it is allocatable, call-used under the
+    function's calling convention, and not excluded by the target as fixed or
+    as belonging to a register file the subtarget does not enable. A target
+    that supports register clearing clears every selected register across its
+    full width or diagnoses the request; it does not skip a selected register.
+    When the subtarget can write a selected register but has no instruction to
+    clear it, the request is rejected, naming the registers, before any
+    clearing is emitted for the function.
+
     On ARM, AArch64 and X86, an ordinary machine return may share a block
     with an internal continuation. Frame lowering gives each such supported
     return its own epilogue before clearing. ARM and Thumb can branch around

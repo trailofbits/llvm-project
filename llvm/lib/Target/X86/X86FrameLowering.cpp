@@ -801,6 +801,58 @@ static MCRegister getZeroCallUsedVectorLane(const X86Subtarget &ST,
   return HasEncoding ? Lane : MCRegister();
 }
 
+namespace {
+/// How emitZeroCallUsedRegs clears a register that is not general purpose.
+enum class ZeroCallUsedRegKind {
+  /// Filling the x87 stack, which also clears the MMX registers.
+  X87,
+  /// A clear of the register's XMM lane.
+  Vector,
+  /// A mask-register XOR.
+  Mask,
+  /// The subtarget lacks the instruction that clears it.
+  NoInstruction,
+  /// No clearing sequence exists for this register.
+  NoSequence,
+};
+} // namespace
+
+static ZeroCallUsedRegKind classifyZeroCallUsedReg(const X86Subtarget &ST,
+                                                   const X86RegisterInfo &TRI,
+                                                   MCRegister Reg) {
+  if (X86::RFP80RegClass.contains(Reg) || X86::VR64RegClass.contains(Reg))
+    return ST.hasX87() && !ST.useSoftFloat()
+               ? ZeroCallUsedRegKind::X87
+               : ZeroCallUsedRegKind::NoInstruction;
+  if (X86::VR128XRegClass.contains(Reg) || X86::VR256XRegClass.contains(Reg) ||
+      X86::VR512RegClass.contains(Reg))
+    return getZeroCallUsedVectorLane(ST, TRI, Reg)
+               ? ZeroCallUsedRegKind::Vector
+               : ZeroCallUsedRegKind::NoInstruction;
+  if (X86::VK1RegClass.contains(Reg))
+    return ST.hasAVX512() ? ZeroCallUsedRegKind::Mask
+                          : ZeroCallUsedRegKind::NoInstruction;
+  return ZeroCallUsedRegKind::NoSequence;
+}
+
+// The same classification drives emitZeroCallUsedRegs, so the declaration and
+// the emission cannot disagree.
+bool X86FrameLowering::canZeroCallUsedReg(const MachineFunction &MF,
+                                          MCRegister Reg) const {
+  if (TRI->isGeneralPurposeRegister(MF, Reg))
+    return true;
+  switch (classifyZeroCallUsedReg(STI, *TRI, Reg)) {
+  case ZeroCallUsedRegKind::X87:
+  case ZeroCallUsedRegKind::Vector:
+  case ZeroCallUsedRegKind::Mask:
+    return true;
+  case ZeroCallUsedRegKind::NoInstruction:
+  case ZeroCallUsedRegKind::NoSequence:
+    return false;
+  }
+  llvm_unreachable("unknown register clearing kind");
+}
+
 // ST0-7 are reserved and FP7 is not allocatable; the x87 stack is requested
 // through FP0-6. Tiles and mask pairs are fixed registers. Unavailable register
 // files are excluded by X86RegisterInfo::isFixedRegister.
@@ -818,7 +870,6 @@ void X86FrameLowering::emitZeroCallUsedRegs(BitVector RegsToZero,
   // Coalesce aliases into one clearing instruction. GPR clears use the
   // 32-bit form; vector clears use the XMM lane and zero the upper lanes when
   // AVX is enabled. MMX significands are cleared by filling the x87 stack.
-  const bool HasX87 = STI.hasX87() && !STI.useSoftFloat();
   BitVector GPRsToZero(TRI->getNumRegs());
   SmallVector<std::pair<MCRegister, bool>, 4> ByteRegsToZero;
   BitVector LanesToZero(TRI->getNumRegs());
@@ -831,25 +882,22 @@ void X86FrameLowering::emitZeroCallUsedRegs(BitVector RegsToZero,
     return;
 
   for (MCRegister Reg : RegsToZero.set_bits()) {
-    if (X86::RFP80RegClass.contains(Reg) || X86::VR64RegClass.contains(Reg)) {
-      if (HasX87)
-        WantX87 = true;
-      else
-        NoInstruction.push_back(Reg);
-    } else if (X86::VR128XRegClass.contains(Reg) ||
-               X86::VR256XRegClass.contains(Reg) ||
-               X86::VR512RegClass.contains(Reg)) {
-      if (MCRegister Lane = getZeroCallUsedVectorLane(STI, *TRI, Reg))
-        LanesToZero.set(Lane);
-      else
-        NoInstruction.push_back(Reg);
-    } else if (X86::VK1RegClass.contains(Reg)) {
-      if (STI.hasAVX512())
-        MasksToZero.set(Reg);
-      else
-        NoInstruction.push_back(Reg);
-    } else {
+    switch (classifyZeroCallUsedReg(STI, *TRI, Reg)) {
+    case ZeroCallUsedRegKind::X87:
+      WantX87 = true;
+      break;
+    case ZeroCallUsedRegKind::Vector:
+      LanesToZero.set(getZeroCallUsedVectorLane(STI, *TRI, Reg));
+      break;
+    case ZeroCallUsedRegKind::Mask:
+      MasksToZero.set(Reg);
+      break;
+    case ZeroCallUsedRegKind::NoInstruction:
+      NoInstruction.push_back(Reg);
+      break;
+    case ZeroCallUsedRegKind::NoSequence:
       NoSequence.push_back(Reg);
+      break;
     }
   }
 

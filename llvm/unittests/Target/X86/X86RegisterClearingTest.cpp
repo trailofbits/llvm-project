@@ -400,6 +400,23 @@ TEST_P(X86RegisterClearingTest, MissingInstructionIsReported) {
   }
 }
 
+// The coverage declaration the prologue/epilogue inserter consults agrees with
+// what the emitter reports, for the widest request and for registers that only
+// an explicit request reaches.
+TEST_P(X86RegisterClearingTest, CoverageDeclarationMatchesEmission) {
+  const TargetFrameLowering &TFI = *STI->getFrameLowering();
+  BitVector Set = requestedSet();
+  for (MCRegister Reg : {X86::XMM0, X86::YMM0, X86::ZMM0, X86::XMM16, X86::K0,
+                         X86::MM0, X86::TMM0})
+    Set.set(Reg);
+  auto &MBB = addExit();
+  clear(MBB, Set);
+
+  for (MCRegister Reg : Set.set_bits())
+    EXPECT_EQ(TFI.canZeroCallUsedReg(*MF, Reg), !reported(Reg))
+        << TRI->getName(Reg);
+}
+
 TEST_P(X86RegisterClearingTest, OverlappingRequestsAreClearedOnce) {
   auto &MBB = addExit();
   BitVector Set = regs({X86::AL, X86::AH, X86::AX, X86::EAX});

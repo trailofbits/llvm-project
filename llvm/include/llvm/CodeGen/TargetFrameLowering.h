@@ -215,8 +215,25 @@ public:
   /// Returns true if this target implements emitZeroCallUsedRegs. Defaults to
   /// false: the emission does nothing by default, so a target that has not
   /// implemented it would otherwise drop the request silently.
+  ///
+  /// A target that returns true accepts the coverage contract: every register
+  /// PEI selects at an exit is cleared across its full width or the request is
+  /// diagnosed. PEI selects among the allocatable, call-used registers that
+  /// isFixedRegister does not exclude. A register file the subtarget cannot
+  /// write is kept out of the selection through isFixedRegister. One it can
+  /// write but not clear is declared through canZeroCallUsedReg.
   virtual bool supportsZeroCallUsedRegs(const MachineFunction &MF) const {
     return false;
+  }
+
+  /// Whether emitZeroCallUsedRegs has a sequence that clears all of \p Reg on
+  /// this subtarget. PEI asks this for the registers selected at every exit
+  /// and rejects the request, naming the registers, before it emits any
+  /// clearing. A conflict specific to one exit, such as a value still needed
+  /// there, is diagnosed at emission instead.
+  virtual bool canZeroCallUsedReg(const MachineFunction &MF,
+                                  MCRegister Reg) const {
+    return true;
   }
 
   /// Whether MI is an ordinary return whose edge PEI can separate from

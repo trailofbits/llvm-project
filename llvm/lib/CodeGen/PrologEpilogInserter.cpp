@@ -1673,6 +1673,40 @@ void PEIImpl::insertClearingSequences(MachineFunction &MF) {
     if (MachineInstr *Exit = getEnforceableExit(MBB))
       Exits.push_back(Exit);
 
+  // Check the target's coverage declaration for the registers each exit
+  // selects before emitting anything, so that an uncoverable request leaves
+  // no partial sequence behind.
+  if (Plan.Registers == ClearingDisposition::Emit) {
+    BitVector Uncovered(TRI.getNumRegs());
+    for (MachineInstr *ExitMI : Exits) {
+      MachineBasicBlock &MBB = *ExitMI->getParent();
+      MachineBasicBlock::iterator InsertPt =
+          getClearingInsertPoint(MBB, *ExitMI);
+      if (InsertPt == MBB.end())
+        continue;
+      BitVector Selected = computeRegsToClearAtExit(Plan.CandidateRegsToZero,
+                                                    MBB, InsertPt, TRI);
+      for (MCRegister Reg : Selected.set_bits())
+        if (!TFI.canZeroCallUsedReg(MF, Reg))
+          Uncovered.set(Reg.id());
+    }
+    if (Uncovered.any()) {
+      std::string Names;
+      for (unsigned Reg : Uncovered.set_bits()) {
+        if (!Names.empty())
+          Names += ", ";
+        Names += TRI.getName(Reg);
+      }
+      MF.getFunction().getContext().diagnose(DiagnosticInfoUnsupported{
+          MF.getFunction(),
+          "clearing the call-used registers reached '" + Names +
+              "', which this subtarget has no instruction to clear"});
+      if (PrintClearingSequence)
+        OS << "end clearing sequence for function '" << MF.getName() << "'\n";
+      return;
+    }
+  }
+
   for (MachineInstr *ExitMI : Exits) {
     MachineBasicBlock &MBB = *ExitMI->getParent();
     // An exit that is in scope is one the sequence can be placed at, so it has
