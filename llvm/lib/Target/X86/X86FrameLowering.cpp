@@ -1550,7 +1550,7 @@ void X86FrameLowering::emitZeroizeStack(MachineBasicBlock &MBB,
   uint64_t LoopSize = Size > 64 ? alignDown(Size - SaveSize, 8) : 0;
   MachineBasicBlock *Tail = &MBB;
   std::optional<ZeroizeStringStoreRegs> StringStore;
-  if (LoopSize >= ZeroizeStackStringStoreThreshold)
+  if (LoopSize && LoopSize >= ZeroizeStackStringStoreThreshold)
     StringStore = getZeroizeStringStoreRegs(MBB, InsertPt);
   if (StringStore) {
     // The pointer, the count and any copy of RAX are scratch. RAX itself is

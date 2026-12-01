@@ -8,6 +8,9 @@
 ; RUN:   -x86-zeroize-stack-string-store-threshold=264 %s -o - \
 ; RUN:   | FileCheck %s --check-prefixes=CHECK,RAISED
 ; RUN: llc -O2 -mtriple=x86_64-unknown-linux-gnu -mattr=+sahf -verify-machineinstrs \
+; RUN:   -x86-zeroize-stack-string-store-threshold=0 %s -o - \
+; RUN:   | FileCheck %s --check-prefix=ZERO
+; RUN: llc -O2 -mtriple=x86_64-unknown-linux-gnu -mattr=+sahf -verify-machineinstrs \
 ; RUN:   -basic-block-sections=all -filetype=obj %s -o /dev/null
 
 declare void @consume(ptr)
@@ -17,11 +20,35 @@ declare i32 @source(i32, i32) nounwind
 declare i32 @finish(ptr, i32, i32, i32) nounwind
 declare void @destroyed() nounwind
 
+; With a zero threshold, empty frames and small immediate clears still need
+; no string-store setup or scratch registers.
+define void @empty_frame() "zeroize-stack"="used" "zero-call-used-regs"="skip" {
+; ZERO-LABEL: empty_frame:
+; ZERO:       # %bb.0:
+; ZERO-NEXT:  retq
+  ret void
+}
+
+define void @small_frame(i64 %value) "zeroize-stack"="used" "zero-call-used-regs"="skip" {
+; ZERO-LABEL: small_frame:
+; ZERO:       # %bb.0:
+; ZERO-NEXT:  movq %rdi, -8(%rsp)
+; ZERO-NEXT:  movq $0, -8(%rsp)
+; ZERO-NEXT:  retq
+  %slot = alloca i64, align 8
+  store volatile i64 %value, ptr %slot
+  ret void
+}
+
+; At threshold zero, the nonempty 240-byte loop range uses the string store.
 ; 240 bytes below the saved register: the loop, with its two temporaries
 ; cleared afterwards.
 define i64 @below_threshold(i64 %x) "zeroize-stack"="used" "zero-call-used-regs"="skip" {
 ; CHECK-LABEL: below_threshold:
+; ZERO-LABEL: below_threshold:
 ; CHECK:      callq consume
+; ZERO:       movq $30, %rcx
+; ZERO:       rep;stosq %rax, %es:(%rdi)
 ; CHECK:      leaq (%rsp), %r11
 ; CHECK-NEXT: movq $240, %r10
 ; CHECK:      [[LOOP:\.LBB[0-9_]+]]:
