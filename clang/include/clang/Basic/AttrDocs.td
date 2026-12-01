@@ -8869,10 +8869,10 @@ Return-value registers and registers preserved by the calling convention are
 excluded. Floating-point control/status registers are not cleared by the flags
 request.
 
-On X86, register clearing covers only the vector and mask registers enabled by
-the function's own target features, and never AMX tiles. Wider state written by
-a callee is left unchanged without a diagnostic. Compile the function with the
-widest vector features the deployment can execute when that state matters.
+On X86, the function's target features, execution mode, and calling convention
+limit register clearing for vectors and masks. AMX tiles are excluded from
+register clearing. A callee built with wider features can leave data in state
+outside that coverage without a diagnostic.
 
 Unsupported stack capabilities produce a backend warning, which ``-Werror`` can
 promote to an error; targets can also reject unsupported frame layouts or exit
