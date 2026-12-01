@@ -2683,6 +2683,19 @@ fn -> other_fn -> other_fn ; fn is norecurse
     a live `AL` return can coexist with clearing `AH` and the remaining upper
     bits of `RAX`.
 
+    On X86, `"all"` selects only the call-used vector and mask registers that
+    the function's own target features enable. Wider state is neither cleared
+    nor diagnosed:
+
+    - Without SSE: no vector register.
+    - SSE without AVX: the low 128 bits of each XMM register.
+    - AVX without AVX-512F: the full width of registers 0 to 15, but not
+      registers 16 to 31 or the mask registers.
+    - AVX-512F: every vector and mask register.
+
+    AMX tile registers are never selected. A callee built with wider features
+    can leave data in state that its caller does not clear.
+
     Emitted clears remain live through late machine optimizations. Return
     hardening may subsequently reuse a cleared register for the return address
     (X86 LVI) or an authentication check (AArch64 tail calls).
