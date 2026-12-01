@@ -2717,6 +2717,21 @@ fn -> other_fn -> other_fn ; fn is norecurse
     SSE `XMM` clear cannot satisfy an explicit `YMM` or `ZMM` request; such a
     request is diagnosed if AVX is unavailable.
 
+    On AArch64 with SVE, `"all"` selects the first-fault register (FFR), and
+    `"used"` selects it when the function uses it. The clear writes FFR from a
+    zeroed caller-saved predicate register. That write is not executable in
+    streaming mode without SME FA64, so the result depends on the mode at the
+    exit:
+
+    - Non-streaming: FFR is cleared.
+    - Streaming without FA64: no clear is emitted. Entering streaming mode
+      zeroes FFR, and only code built with FA64 can write it there.
+    - Either mode, as at a streaming-compatible return: with SME but not FA64,
+      the exit tests the mode and clears FFR on the non-streaming path.
+
+    The request is diagnosed when no predicate register is free, or when the
+    mode is unknown and cannot be tested.
+
 `"zeroize-flags"`
 :   This attribute requests zeroization of the target's non-allocatable
     condition state at every supported function exit, after stack and register

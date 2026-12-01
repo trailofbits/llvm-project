@@ -3,7 +3,9 @@
 ; RUN: llc -mtriple=aarch64-linux-gnu -mattr=+sme2,+sve,+sme-fa64 -verify-machineinstrs %s -o - \
 ; RUN:   | FileCheck %s --check-prefixes=CHECK,SVE
 
-; The SVE variant needs FA64 to clear FFR at streaming exits.
+; The SVE variant needs FA64 to clear FFR at the streaming-compatible exits,
+; whose mode is not known. The locally streaming return does not need it;
+; zero-call-used-regs-ffr-streaming.ll covers that return without FA64.
 ; The SME-only variant still exercises the path without FA64.
 
 ; A locally streaming function returns in non-streaming mode. SVE instructions
