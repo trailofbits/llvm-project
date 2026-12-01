@@ -1,9 +1,10 @@
 # Register-zeroing compatibility baseline
 
 The [tracker #60](https://github.com/trailofbits/vspells-ct-internal-notes/issues/60)
-baseline was frozen at `7932207f03ab3b3ed2fad5ea3fe2298d7e426dce` on November 14,
-2026. That decision accepted the differences below and set the frozen revision
-as the compatibility reference.
+baseline is frozen for CI at `7932207f03ab3b3ed2fad5ea3fe2298d7e426dce`. Freezing fixed
+the inputs the gate compares against. It did not approve the differences below as a
+replacement for the tracker's unchanged-fixture requirement; that disposition is
+[pending](https://github.com/trailofbits/vspells-ct-internal-notes/pull/81).
 
 This branch proposes fixture revision `b0632252fce3fa21c308b2db4c299eab706173e2` for review.
 It extends the fixed-width proposal at `657dd456bef04ccd9f04e48319fe6e0b7c174579`.
@@ -12,8 +13,11 @@ Acceptance of these proposed expectation changes remains pending.
 ## SVE upper-lane correction
 
 [PR #61](https://github.com/trailofbits/llvm-project/pull/61) extends the base AAPCS64
-upper-lane clear to functions with SVE. The `all` and `all_float` expectations now require
-writes to V8 through V15 that preserve the low 64 bits and clear their scalable upper bits.
+upper-lane clear to non-streaming functions on targets with SVE. The fixture checks this in
+its `+sve` invocation, where the `all` and `all_float` expectations now require writes to V8
+through V15 that preserve the low 64 bits and clear their scalable upper bits. The same
+clears under `+sve,+sme` are checked outside the frozen set, in
+`llvm/test/CodeGen/AArch64/zero-call-used-regs-aapcs64-lanes.mir`.
 Those instructions also change scheduling. SVE and streaming SME therefore have separate
 checks for these two functions; the SME expectations retain their previous instruction sequence.
 The default and streaming-compatible expectations, fixture inputs, and all RUN variants remain.
@@ -29,10 +33,10 @@ In the fixed-width AArch64 C ABI, the caller owns the low 64 bits of V8 through 
 half must be cleared while its low half is preserved. Two existing default-mode checks now
 require the eight corresponding writes. All earlier assertions and the five other fixture files
 are retained. The comparison recorded for that fixed-width proposal passed 22 of 23 variants
-with the November 14 inputs and 23 of 23 with its revised expectations. Those historical results
+with the frozen-revision inputs and 23 of 23 with its revised expectations. Those historical results
 precede the SVE upper-lane correction above.
 
-## November 14 accepted differences
+## Differences recorded at the frozen revision
 
 The original baseline was `c7317d79aacf76b5eb2dc65010e574a5269838ef`. An audit of its
 six unchanged files against the updated compiler passed two complete files and
