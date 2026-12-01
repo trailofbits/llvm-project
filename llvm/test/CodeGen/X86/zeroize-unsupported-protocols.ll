@@ -26,6 +26,15 @@ define void @split_stack() "split-stack" "zeroize-stack"="used" {
   ret void
 }
 
+; The split-stack helper writes flags after the body returns.
+; CHECK:      error: {{.*}}in function split_stack_flags
+; CHECK-SAME: "zeroize-flags" is not supported by this target or exit protocol
+define void @split_stack_flags() nounwind "split-stack" "zeroize-flags" {
+  %s = alloca i64
+  call void @g(ptr %s)
+  ret void
+}
+
 ; CHECK:      error: {{.*}}in function scs_stack {{.*}}X86 stack clearing does not support this frame, calling convention, or exit
 ; CHECK:      warning: {{.*}}in function scs_stack {{.*}}"zeroize-stack" is not supported by this target
 define void @scs_stack() shadowcallstack "zeroize-stack"="used" {
@@ -79,24 +88,8 @@ define void @flags() "zeroize-flags" {
 
 declare void @g(ptr)
 
-; A split-stack function returns twice in the text: the body returns to
-; __morestack, which returns to the RET after its call. Only the body's return
-; is an exit of this function's code, and it carries the clear.
-define void @split_stack_flags() nounwind "split-stack" "zeroize-flags" {
-; CHECK-LABEL: split_stack_flags:
-; CHECK:      callq g@PLT
-; CHECK-NEXT: popq %rax
-; CHECK-NEXT: xorl %eax, %eax
-; CHECK-NEXT: testl %eax, %eax
-; CHECK-NEXT: sahf
-; CHECK-NEXT: retq
-; CHECK:      callq __morestack
-; CHECK-NEXT: retq
-  %s = alloca i64
-  call void @g(ptr %s)
-  ret void
-}
-
+; These checks cover register clears at the generated body return.
+; The split-stack runtime runs before control returns to the original caller.
 define void @split_stack_regs() nounwind "split-stack" "zero-call-used-regs"="all-gpr" {
 ; CHECK-LABEL: split_stack_regs:
 ; CHECK:      callq g@PLT

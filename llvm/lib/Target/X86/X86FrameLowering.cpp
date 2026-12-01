@@ -1086,7 +1086,8 @@ static void zeroizeLiveUnitsAt(LiveRegUnits &Live, const MachineBasicBlock &MBB,
 }
 
 bool X86FrameLowering::supportsZeroizeFlags(const MachineFunction &MF) const {
-  return hasSupportedZeroizeExits(MF);
+  // The split-stack runtime writes flags after the function body returns.
+  return !MF.shouldSplitStack() && hasSupportedZeroizeExits(MF);
 }
 
 bool X86FrameLowering::prepareZeroizeFlags(MachineBasicBlock &MBB,
