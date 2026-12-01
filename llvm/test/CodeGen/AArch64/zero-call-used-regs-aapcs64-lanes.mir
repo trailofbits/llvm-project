@@ -1,6 +1,12 @@
 # RUN: llc -mtriple=aarch64-linux-gnu -run-pass=prolog-epilog -verify-machineinstrs %s -o - | FileCheck %s --check-prefixes=CHECK,LANES
 # RUN: llc -mtriple=aarch64-linux-gnu -mattr=+sve -run-pass=prolog-epilog -verify-machineinstrs %s -o - | FileCheck %s --check-prefixes=SVE,LANES
-# RUN: llc -mtriple=aarch64-linux-gnu -mattr=+sme -run-pass=prolog-epilog -verify-machineinstrs %s -o - | FileCheck %s --check-prefix=NO-LANES
+# RUN: llc -mtriple=aarch64-linux-gnu -mattr=+sme -run-pass=prolog-epilog -verify-machineinstrs %s -o - | FileCheck %s --check-prefixes=SME,LANES
+# RUN: llc -mtriple=aarch64-linux-gnu -mattr=+sve,+sme -run-pass=prolog-epilog -verify-machineinstrs %s -o - | FileCheck %s --check-prefixes=SME,LANES
+# RUN: llc -mtriple=aarch64-linux-gnu -mattr=+sme -force-streaming -run-pass=prolog-epilog -verify-machineinstrs %s -o - | FileCheck %s --check-prefix=NO-LANES
+# RUN: llc -mtriple=aarch64-linux-gnu -mattr=+sme -force-streaming-compatible -run-pass=prolog-epilog -verify-machineinstrs %s -o - | FileCheck %s --check-prefix=NO-LANES
+
+# SME being available does not change a non-streaming function. One that may
+# run in streaming mode cannot use the NEON lane insert.
 
 --- |
   define <2 x i64> @full_result() "zero-call-used-regs"="all" { ret <2 x i64> zeroinitializer }
@@ -23,6 +29,7 @@ body: |
 # CHECK: $q0 = MOVIv2d_ns 255
 # CHECK-NOT: $q0 =
 # SVE-LABEL: name: full_result
+# SME-LABEL: name: full_result
 # LANES: $q8 = INSvi64gpr undef $q8, 1, $xzr, implicit $d8
 # LANES-NEXT: $q9 = INSvi64gpr undef $q9, 1, $xzr, implicit $d9
 # LANES-NEXT: $q10 = INSvi64gpr undef $q10, 1, $xzr, implicit $d10
@@ -33,6 +40,7 @@ body: |
 # LANES-NEXT: $q15 = INSvi64gpr undef $q15, 1, $xzr, implicit $d15
 # CHECK-NEXT: RET undef $lr, ![[FULL]], implicit $q0
 # SVE: RET undef $lr, implicit $q0
+# SME: RET undef $lr,{{.*}} implicit $q0
 # NO-LANES-LABEL: name: full_result
 # NO-LANES-NOT: INSvi64gpr
 # NO-LANES: RET

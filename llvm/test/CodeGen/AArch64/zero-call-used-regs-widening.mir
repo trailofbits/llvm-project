@@ -4,6 +4,8 @@
 # RUN: not llc -mtriple=aarch64 -run-pass=prolog-epilog -verify-machineinstrs %t/fpr.mir -o /dev/null 2>&1 | FileCheck %s --check-prefix=FPR
 # RUN: not llc -mtriple=aarch64 -mattr=-neon -run-pass=prolog-epilog -verify-machineinstrs %t/fpr.mir -o /dev/null 2>&1 | FileCheck %s --check-prefix=FPR
 # RUN: not llc -mtriple=aarch64 -mattr=+sve -run-pass=prolog-epilog -verify-machineinstrs %t/sve.mir -o /dev/null 2>&1 | FileCheck %s --check-prefix=SVE
+# RUN: not llc -mtriple=aarch64-linux-gnu -mattr=+sve -run-pass=prolog-epilog -verify-machineinstrs %t/sve-lane.mir -o /dev/null 2>&1 | FileCheck %s --check-prefix=SVE-LANE
+# RUN: llc -mtriple=aarch64-linux-gnu -run-pass=prolog-epilog -verify-machineinstrs %t/sve-lane.mir -o - | FileCheck %s --check-prefix=NEON-LANE
 # RUN: llc -mtriple=aarch64 -run-pass=prolog-epilog -verify-machineinstrs %t/safe.mir -o - | FileCheck %s --check-prefixes=SAFE,NEON
 # RUN: llc -mtriple=aarch64 -mattr=+sve -run-pass=prolog-epilog -verify-machineinstrs %t/safe.mir -o - | FileCheck %s --check-prefixes=SAFE,SAFE-SVE
 # RUN: llc -mtriple=aarch64 -mattr=+call-saved-x9 -verify-machineinstrs %t/callee-saved.ll -o - | FileCheck %s --check-prefix=CSR
@@ -15,6 +17,16 @@
 # GPR: error: {{.*}} "zero-call-used-regs" cannot clear register 'X0' without overwriting a value needed at the exit
 # FPR: error: {{.*}} "zero-call-used-regs" cannot clear register 'Q0' without overwriting a value needed at the exit
 # SVE: error: {{.*}} "zero-call-used-regs" cannot clear register 'Z0' without overwriting a value needed at the exit
+
+# Clearing the upper lane of Q8 also zeroes the bits of Z8 above it, whether
+# the exit reads them or the function preserves them as a callee-saved
+# register. Without SVE those bits do not exist and the lane is cleared.
+# SVE-LANE: error: {{.*}} in function live_upper_sve_lane {{.*}} "zero-call-used-regs" cannot clear register 'Z8' without overwriting a value needed at the exit
+# SVE-LANE: error: {{.*}} in function saved_upper_sve_lane {{.*}} "zero-call-used-regs" cannot clear register 'Z8' without overwriting a value needed at the exit
+# NEON-LANE-LABEL: name: live_upper_sve_lane
+# NEON-LANE: $q8 = INSvi64gpr undef $q8, 1, $xzr, implicit $d8
+# NEON-LANE-LABEL: name: saved_upper_sve_lane
+# NEON-LANE: $q8 = INSvi64gpr undef $q8, 1, $xzr, implicit $d8
 
 #--- gpr.mir
 --- |
@@ -66,6 +78,27 @@ body: |
   bb.0:
     $z0 = DUP_ZI_D 1, 0, implicit $vg
     RET undef $lr, implicit $q0_hi
+...
+
+#--- sve-lane.mir
+--- |
+  define void @live_upper_sve_lane() "zero-call-used-regs"="all" { ret void }
+  define void @saved_upper_sve_lane() "zero-call-used-regs"="all" { ret void }
+...
+---
+name: live_upper_sve_lane
+tracksRegLiveness: true
+body: |
+  bb.0:
+    RET undef $lr, implicit $q8_hi
+...
+---
+name: saved_upper_sve_lane
+tracksRegLiveness: true
+calleeSavedRegisters: [ '$d8', '$d9', '$q8_hi' ]
+body: |
+  bb.0:
+    RET undef $lr
 ...
 
 #--- safe.mir

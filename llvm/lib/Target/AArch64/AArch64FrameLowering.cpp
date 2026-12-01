@@ -1127,6 +1127,30 @@ void AArch64FrameLowering::emitZeroCallUsedRegs(
   if (!validateZeroCallUsedRegsWidening(RegsToZero, ClobberedRegs, MF, Live))
     return;
 
+  // A lane insert into Q8-Q15 is a vector write too, and zeroes the Z bits
+  // above the Q register. Those bits are not part of the requested lane, and
+  // can be needed by the exit or preserved as a callee-saved register.
+  if (HasZRegs) {
+    LiveRegUnits NeededAboveLane = Live;
+    for (const MCPhysReg *CSRegs = MF.getRegInfo().getCalleeSavedRegs();
+         MCPhysReg CSReg = *CSRegs; ++CSRegs)
+      NeededAboveLane.addReg(CSReg);
+    for (unsigned Q = AArch64::Q8; Q <= AArch64::Q15; ++Q) {
+      if (!RegsToZero.test(TRI.getSubReg(Q, AArch64::dsub_hi)))
+        continue;
+      MCRegister Z =
+          TRI.getMatchingSuperReg(Q, AArch64::zsub, &AArch64::ZPRRegClass);
+      if (NeededAboveLane.available(TRI.getSubReg(Z, AArch64::zsub_hi)))
+        continue;
+      MF.getFunction().getContext().diagnose(DiagnosticInfoUnsupported{
+          MF.getFunction(),
+          Twine("\"zero-call-used-regs\" cannot clear register '") +
+              TRI.getName(Z) +
+              "' without overwriting a value needed at the exit"});
+      return;
+    }
+  }
+
   if (isMachineVerificationEnabled(MF.getTarget()) &&
       shouldVerifyAArch64ZeroizedRegisters(MF)) {
     // The verifier tracks fixed-width registers even on a target with SME.
