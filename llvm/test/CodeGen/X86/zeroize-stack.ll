@@ -59,19 +59,21 @@ define i64 @saved_registers(i64 %x) uwtable "zeroize-stack"="used" {
   ret i64 %x
 }
 
-; Loops have fixed frame-size bounds and clear their address/count temporaries.
+; A large frame is erased with a string store, which clears its pointer,
+; count and the copy of the live result. zeroize-stack-string-store.ll covers
+; the loop used for shorter clears.
 define i64 @large_frame(i64 %x) "zeroize-stack"="used" "zero-call-used-regs"="skip" {
 ; CHECK-LABEL: large_frame:
 ; CHECK: callq consume
-; CHECK: leaq (%rsp), %r11
-; CHECK: movq ${{[0-9]+}}, %r10
-; CHECK: [[LOOP:.LBB[0-9]+_[0-9]+]]:
-; CHECK: movq $0, (%r11)
-; CHECK-NEXT: addq $8, %r11
-; CHECK-NEXT: subq $8, %r10
-; CHECK-NEXT: jne [[LOOP]]
+; CHECK: leaq (%rsp), %rdi
+; CHECK-NEXT: movq $512, %rcx
+; CHECK-NEXT: movq %rax, %r11
+; CHECK-NEXT: movq $0, %rax
+; CHECK-NEXT: rep;stosq %rax, %es:(%rdi)
+; CHECK-NEXT: movq %r11, %rax
 ; CHECK: addq $4104, %rsp
-; CHECK-DAG: xorl %r10d, %r10d
+; CHECK-DAG: xorl %ecx, %ecx
+; CHECK-DAG: xorl %edi, %edi
 ; CHECK-DAG: xorl %r11d, %r11d
 ; CHECK: retq
   %p = alloca [4096 x i8], align 16
