@@ -1905,7 +1905,8 @@ PEIImpl::planClearRegisters(MachineFunction &MF,
   const bool OnlyArg = static_cast<unsigned>(ZeroRegsKind) & ONLY_ARG;
 
   const TargetRegisterInfo &TRI = *MF.getSubtarget().getRegisterInfo();
-  BitVector SelectableRegs = TRI.getAllocatableSet(MF);
+  const BitVector Allocatable = TRI.getAllocatableSet(MF);
+  BitVector SelectableRegs = Allocatable;
   if (!OnlyGPR && !OnlyArg)
     TFI.addZeroCallUsedRegsCandidates(MF, SelectableRegs);
 
@@ -1947,8 +1948,9 @@ PEIImpl::planClearRegisters(MachineFunction &MF,
 
   CandidateRegsToZero.resize(TRI.getNumRegs());
   for (MCRegister Reg : SelectableRegs.set_bits()) {
-    // Skip over fixed registers.
-    if (TRI.isFixedRegister(MF, Reg))
+    // Skip over fixed registers. A register the target added as a candidate
+    // is one it can clear, such as caller-saved state that is never allocated.
+    if (Allocatable.test(Reg) && TRI.isFixedRegister(MF, Reg))
       continue;
 
     // Want only general purpose registers.

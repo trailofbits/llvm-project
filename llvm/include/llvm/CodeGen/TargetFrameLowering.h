@@ -235,7 +235,8 @@ public:
 
   /// Add independently clearable nonallocatable registers or register parts
   /// to the candidates for the full or used register modes. PEI applies the
-  /// usual fixed-register, use, preserved-register and exit-liveness filters.
+  /// usual use, preserved-register and exit-liveness filters, and does not
+  /// drop an added register for being fixed.
   virtual void addZeroCallUsedRegsCandidates(const MachineFunction &MF,
                                              BitVector &Candidates) const {}
 
