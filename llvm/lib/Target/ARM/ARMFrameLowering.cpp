@@ -1691,7 +1691,7 @@ void ARMFrameLowering::emitZeroizeStack(MachineBasicBlock &MBB,
   };
   bool Cleanup = isARMZeroizeCleanup(*InsertPt);
   if (Cleanup && !hasARMZeroizeCleanupFrame(MF)) {
-    Fail("ARM cleanup clearing requires the supported SP-based frame recipe");
+    Fail("ARM cleanup clearing requires the supported fixed frame recipe");
     return;
   }
   if (Size == 0)
@@ -1861,6 +1861,11 @@ void ARMFrameLowering::emitZeroizeStack(MachineBasicBlock &MBB,
   if (Cleanup) {
     // Keep the original allocation and restored context until the private
     // helper has recorded them below the erased interval.
+    // Both addresses are differences between local labels of this section,
+    // so the assembler resolves each MOVW/MOVT pair and no relocation is left
+    // for a linker or loader to process. That is what the subtarget's
+    // "no-movt" setting protects, so the pair is used regardless of it, and
+    // no literal is placed beside the erased frame's code.
     for (auto [Reg, Kind] : {std::pair(ARM::R1, "continuation"),
                              std::pair(ARM::R12, "carrier")}) {
       unsigned Label = MF.getInfo<ARMFunctionInfo>()->createPICLabelUId();
@@ -3655,6 +3660,15 @@ void ARMFrameLowering::determineCalleeSaves(MachineFunction &MF,
     }
   }
 
+  // The EHABI cleanup carrier borrows R4 across __cxa_end_cleanup and recovers
+  // the incoming value through this function's own unwind recipe, so R4 must
+  // have a save slot even when the function never uses it.
+  if (F.hasZeroizeStack() &&
+      llvm::any_of(MF, [](const MachineBasicBlock &MBB) {
+        return llvm::any_of(MBB, isARMZeroizeCleanup);
+      }))
+    SavedRegs.set(ARM::R4);
+
   // Spill R4 if Thumb2 function requires stack realignment - it will be used as
   // scratch register. Also spill R4 if Thumb2 function has varsized objects,
   // since it's not always possible to restore sp from fp in a single
@@ -4181,6 +4195,13 @@ void ARMFrameLowering::updateLRRestored(MachineFunction &MF) {
       break;
     }
   }
+}
+
+void ARMFrameLowering::processFunctionBeforeFrameIndicesReplaced(
+    MachineFunction &MF, RegScavenger *RS) const {
+  // The clearing sequence addresses each exit through its original call, so
+  // the call can only be replaced once every step has been emitted.
+  lowerARMZeroizeCleanupExits(MF);
 }
 
 void ARMFrameLowering::processFunctionBeforeFrameFinalized(

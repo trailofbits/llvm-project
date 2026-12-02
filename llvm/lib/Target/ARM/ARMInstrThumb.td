@@ -503,6 +503,12 @@ let isBranch = 1, isTerminator = 1, isBarrier = 1, isIndirectBranch = 1, hasSide
   }
 }
 
+// Thumb form of BX_ZEROIZE_CLEANUP.
+let isBranch = 1, isTerminator = 1, isBarrier = 1, isIndirectBranch = 1 in
+def tBX_ZEROIZE_CLEANUP : tPseudoExpand<(outs), (ins GPR:$Rm), 2, IIC_Br, [],
+                                        (tBX GPR:$Rm, (ops 14, zero_reg))>,
+                          Sched<[WriteBr]>;
+
 let isReturn = 1, isTerminator = 1, isBarrier = 1 in {
   def tBX_RET : tPseudoExpand<(outs), (ins pred:$p), 2, IIC_Br,
                    [(ARMretglue)], (tBX LR, pred:$p)>, Sched<[WriteBr]>;

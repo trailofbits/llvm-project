@@ -2878,10 +2878,14 @@ fn -> other_fn -> other_fn ; fn is norecurse
 
     ARMv7-A/R ELF also implements an initial bounded GNU C++ EHABI cleanup
     protocol in ARM or Thumb-2 mode. It requires the C calling convention,
-    SP-based fixed frames of at most 224 bytes, and contiguous saved R4-R11/LR
-    slots at the top of the frame, including R4 and LR. All landing pads must
-    be cleanup-only, without catch, filter, or terminate actions. Frame pointers,
-    saved VFP registers, reserved working registers R0-R12/LR (including a
+    fixed frames of at most 224 bytes, and contiguous saved R4-R11/LR
+    slots at the top of the frame, including R4 and LR; R4 is saved when the
+    function would not otherwise save it. All landing pads must be cleanup-only,
+    without catch, filter, or terminate actions. A frame pointer is supported
+    when it addresses its own save slot, which excludes the AAPCS frame chain;
+    the local personality redirects it to a private copy of that slot before
+    replaying the unwind recipe. Saved VFP registers, reserved working registers
+    R0-R12/LR other than the function's own frame pointer (including a
     platform-reserved R9), and the unsupported layouts and instrumentation
     listed above are excluded. Ordinary returns following a local catch remain
     governed by the ordinary-return rules.

@@ -7,6 +7,11 @@
 # RUN: not llc -disable-verify -verify-machineinstrs=0 -start-after=arm-cp-islands %t.selector.mir -o /dev/null 2>&1 | FileCheck %s
 # RUN: sed 's/PICADD killed \$r1, 0,/PICADD killed \$r1, 9,/g' %s > %t.pic.mir
 # RUN: not llc -disable-verify -verify-machineinstrs=0 -start-after=arm-cp-islands %t.pic.mir -o /dev/null 2>&1 | FileCheck %s
+# A cleanup call that was never replaced by the transfer was never cleared.
+# RUN: sed 's/BX_ZEROIZE_CLEANUP killed \$r12, implicit \$sp,/BL @__cxa_end_cleanup, csr_aapcs, implicit-def dead $lr, implicit $sp, implicit-def $sp, implicit killed $r12,/' %s > %t.call.mir
+# RUN: not llc -disable-verify -verify-machineinstrs=0 -start-after=arm-cp-islands %t.call.mir -o /dev/null 2>&1 | FileCheck %s
+# RUN: sed 's/BX_ZEROIZE_CLEANUP killed \$r12,/BX_ZEROIZE_CLEANUP killed $r3, implicit killed $r12,/' %s > %t.target.mir
+# RUN: not llc -disable-verify -verify-machineinstrs=0 -start-after=arm-cp-islands %t.target.mir -o /dev/null 2>&1 | FileCheck %s
 # VALID: bx r12
 # VALID: .Larm_zeroize_carrier_0:
 # CHECK: error: {{.*}}ARM cleanup clearing has an invalid final interface
@@ -204,5 +209,5 @@ body:             |
     $r12 = PICADD killed $r12, 1, 14 /* CC::al */, $noreg
     $r0 = UADD8 killed $r0, $r0, 14 /* CC::al */, $noreg, implicit-def $cpsr, implicit $sp, implicit $lr, implicit $r1, implicit $r2, implicit $r3, implicit $r4, implicit $r12
     MSR 8, $r0, 14 /* CC::al */, $noreg, implicit-def $cpsr, implicit $sp, implicit killed $cpsr, implicit $lr, implicit $r1, implicit $r2, implicit $r3, implicit $r4, implicit $r12
-    BL @__cxa_end_cleanup, csr_aapcs, implicit-def dead $lr, implicit $sp, implicit-def $sp, implicit killed $r1, implicit killed $r2, implicit killed $r4, implicit killed $r12, implicit killed $lr, implicit killed $r0, implicit killed $r3, implicit killed $cpsr
+    BX_ZEROIZE_CLEANUP killed $r12, implicit $sp, implicit killed $r1, implicit killed $r2, implicit killed $r4, implicit killed $lr, implicit killed $r0, implicit killed $r3, implicit killed $cpsr
 ...
