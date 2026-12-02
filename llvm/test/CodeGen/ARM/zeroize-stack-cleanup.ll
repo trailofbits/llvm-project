@@ -36,6 +36,20 @@
 ; RUN:   -o /dev/null 2>&1 | FileCheck %s --check-prefix=ERROR
 ; RUN: not llc -mtriple=armv7-linux-gnueabihf -mattr=+neon -exception-model=dwarf \
 ; RUN:   %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=ERROR
+; Long-call lowering hides the resume callee from the exit check, and the
+; helpers call the runtime directly, so the combination is rejected.
+; RUN: not llc -mtriple=armv7-linux-gnueabihf -mattr=+neon,+long-calls %s \
+; RUN:   -o /dev/null 2>&1 | FileCheck %s --check-prefix=ERROR
+; RUN: not llc -mtriple=thumbv7-linux-gnueabihf -mattr=+neon,+long-calls %s \
+; RUN:   -o /dev/null 2>&1 | FileCheck %s --check-prefix=ERROR
+; Every transfer that does not come back carries a speculation barrier: the
+; ordinary return, the branch to the carrier and both personality returns.
+; RUN: llc -mtriple=armv7-linux-gnueabihf -mattr=+neon,+harden-sls-retbr \
+; RUN:   -verify-machineinstrs < %s | FileCheck %s --check-prefix=SLS
+; RUN: llc -mtriple=thumbv7-linux-gnueabihf -mattr=+neon,+harden-sls-retbr \
+; RUN:   -verify-machineinstrs < %s | FileCheck %s --check-prefix=SLS
+; RUN: llc -mtriple=armv7-linux-gnueabihf -mattr=+neon,+harden-sls-retbr,+sb \
+; RUN:   -verify-machineinstrs < %s | FileCheck %s --check-prefix=SLS-SB
 ; RUN: sed 's/"frame-pointer"="none"/safestack/' %s > %t.safestack
 ; RUN: not llc -mtriple=armv7-linux-gnueabihf -mattr=+neon %t.safestack -o /dev/null 2>&1 \
 ; RUN:   | FileCheck %s --check-prefix=ERROR
@@ -65,6 +79,32 @@ declare i32 @__gxx_personality_v0(...)
 ; MIR: {{t?}}BX_ZEROIZE_CLEANUP $r12, implicit $sp, implicit $r1, implicit $r2, implicit $r4, implicit $lr
 ; MIR-NOT: {{BL|BMOVPCB_CALL}} {{.*}}@__cxa_end_cleanup
 ; MIR-LABEL: name: minimal
+; SLS-LABEL: cleanup:
+; SLS: bx lr
+; SLS-NEXT: dsb sy
+; SLS-NEXT: isb sy
+; SLS: bx r12
+; SLS-NEXT: dsb sy
+; SLS-NEXT: isb sy
+; SLS: .Larm_zeroize_personality_0:
+; SLS: bx lr
+; SLS-NEXT: dsb sy
+; SLS-NEXT: isb sy
+; SLS: .Larm_zeroize_helper_personality_0:
+; SLS: bx lr
+; SLS-NEXT: dsb sy
+; SLS-NEXT: isb sy
+; SLS-SB-LABEL: cleanup:
+; SLS-SB: bx lr
+; SLS-SB-NEXT: sb
+; SLS-SB: bx r12
+; SLS-SB-NEXT: sb
+; SLS-SB: .Larm_zeroize_personality_0:
+; SLS-SB: bx lr
+; SLS-SB-NEXT: sb
+; SLS-SB: .Larm_zeroize_helper_personality_0:
+; SLS-SB: bx lr
+; SLS-SB-NEXT: sb
 ; NOMOVT: R_ARM_CALL
 ; NOLINK: BMOVPCB_CALL @__cxa_end_cleanup
 

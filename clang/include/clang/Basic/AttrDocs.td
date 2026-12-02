@@ -8871,7 +8871,8 @@ calling convention:
   A frame pointer is supported when it addresses its own save slot; the AAPCS
   frame chain is not. Saved VFP registers, catch/filter/terminate actions, and
   reserved working registers R0-R12/LR other than the function's own frame
-  pointer, including platform-reserved R9, are excluded. The compiler restores
+  pointer, including platform-reserved R9, are excluded, as are
+  ``-mlong-calls`` and ``-fdwarf-exceptions``. The compiler restores
   incoming registers and erases the original frame before allocating a separate
   16-byte carrier below it. The carrier stores only restored incoming R4/LR,
   zero, and one constant continuation per function. Its pointer derives only

@@ -143,6 +143,7 @@
 #include "llvm/IR/DebugLoc.h"
 #include "llvm/IR/DiagnosticInfo.h"
 #include "llvm/IR/Function.h"
+#include "llvm/IR/Instructions.h"
 #include "llvm/IR/Module.h"
 #include "llvm/MC/MCAsmInfo.h"
 #include "llvm/MC/MCInstrDesc.h"
@@ -1614,6 +1615,24 @@ void ARMFrameLowering::emitEpilogue(MachineFunction &MF,
 static void computeLiveUnitsAt(LiveRegUnits &Used, const MachineBasicBlock &MBB,
                                MachineBasicBlock::const_iterator MBBI);
 
+/// Whether \p MF resumes unwinding through a call that long-call lowering
+/// makes indirect. The callee is then named only by a constant-pool load, so
+/// the exit cannot be recognized after instruction selection, and the cleanup
+/// helpers reach the runtime with direct calls in any case.
+static bool hasLongCallEHResume(const MachineFunction &MF) {
+  if (!MF.getSubtarget<ARMSubtarget>().genLongCalls())
+    return false;
+  for (const BasicBlock &BB : MF.getFunction())
+    for (const Instruction &I : BB)
+      if (const auto *Call = dyn_cast<CallBase>(&I))
+        if (const auto *Callee = dyn_cast<Function>(
+                Call->getCalledOperand()->stripPointerCasts()))
+          if (Callee->getName() == "_Unwind_Resume" ||
+              Callee->getName() == "__cxa_end_cleanup")
+            return true;
+  return false;
+}
+
 static bool mayUseXRayInstrumentation(const Function &F) {
   Attribute Instrument = F.getFnAttribute("function-instrument");
   if (Instrument.isStringAttribute()) {
@@ -1634,6 +1653,9 @@ bool ARMFrameLowering::supportsZeroizeStack(const MachineFunction &MF) const {
     return false;
   // XRay can add stack writes after PEI has cleared and released the frame.
   if (mayUseXRayInstrumentation(F))
+    return false;
+  // The exceptional exit would otherwise be left uncleared without notice.
+  if (hasLongCallEHResume(MF))
     return false;
   // These layouts require runtime extent tracking or a distinct unwind/ABI
   // protocol. Keep the ordinary epilogue and report unsupported capability.
@@ -2041,6 +2063,9 @@ bool ARMFrameLowering::supportsZeroizeFlags(const MachineFunction &MF) const {
   const ARMFunctionInfo *AFI = MF.getInfo<ARMFunctionInfo>();
   // XRay exit tracing runs after PEI and can change the cleared flags.
   if (mayUseXRayInstrumentation(F))
+    return false;
+  // The exceptional exit would otherwise be left uncleared without notice.
+  if (hasLongCallEHResume(MF))
     return false;
   // M-profile MSR is available even on baseline Thumb. Classic Thumb-1 has
   // no instruction that can write the complete application flags to zero.

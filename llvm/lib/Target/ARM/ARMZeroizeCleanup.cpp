@@ -499,6 +499,19 @@ class CleanupEmitter {
   void call(StringRef Name) {
     emit(MCInstBuilder(ARM::BL).addExpr(ref(Ctx.getOrCreateSymbol(Name))));
   }
+  /// These routines never pass through ARMSLSHardening, so a return emitted
+  /// here carries the barrier that pass would have placed after it.
+  void speculationBarrier() {
+    const auto &Subtarget = MF.getSubtarget<ARMSubtarget>();
+    if (!Subtarget.hardenSlsRetBr())
+      return;
+    if (Subtarget.hasSB()) {
+      emit(MCInstBuilder(ARM::SB));
+      return;
+    }
+    emit(MCInstBuilder(ARM::DSB).addImm(0xf));
+    emit(MCInstBuilder(ARM::ISB).addImm(0xf));
+  }
   /// Read core register \p Virtual of the unwind context into \p Dst.
   void get(unsigned Virtual, MCRegister Dst) {
     mov(ARM::R0, ARM::R6);
@@ -588,6 +601,7 @@ class CleanupEmitter {
              .addReg(0));
     arithmetic(ARM::ADDri, ARM::SP, ARM::SP, 96);
     emit(MCInstBuilder(ARM::BX).addReg(ARM::LR));
+    speculationBarrier();
   }
   /// Give the function's unwind recipe a copy of its save slots to read, with
   /// LR taken from R7 and R4 from R9, and leave the matching virtual SP in R10.
