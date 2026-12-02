@@ -8869,6 +8869,11 @@ Return-value registers and registers preserved by the calling convention are
 excluded. Floating-point control/status registers are not cleared by the flags
 request.
 
+On X86, the function's target features, execution mode, and calling convention
+limit register clearing for vectors and masks. AMX tiles are excluded from
+register clearing. A callee built with wider features can leave data in state
+outside that coverage without a diagnostic.
+
 Unsupported stack capabilities produce a backend warning, which ``-Werror`` can
 promote to an error; targets can also reject unsupported frame layouts or exit
 protocols with an error. Unsupported register or flags requests produce a
