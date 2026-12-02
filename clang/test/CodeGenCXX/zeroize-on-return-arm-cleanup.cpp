@@ -5,7 +5,10 @@
 // RUN: %{compile} -mthumb -c -o %t.o
 // RUN: not %{compile} -S -ffixed-r9 -o %t.s 2>&1 | FileCheck %s --check-prefix=REJECT
 // RUN: %{compile} -S -ffixed-r9 -DNO_THROW -o - | FileCheck %s --check-prefix=ORDINARY
-// RUN: not %{compile} -S -fno-omit-frame-pointer -o %t.s 2>&1 | FileCheck %s --check-prefix=REJECT
+// RUN: %{compile} -S -marm -fno-omit-frame-pointer -o - | FileCheck %s --check-prefixes=FP,FP-ARM
+// RUN: %{compile} -S -mthumb -fno-omit-frame-pointer -o - | FileCheck %s --check-prefixes=FP,FP-THUMB
+// RUN: %clang --target=armv7-linux-gnueabihf -mfpu=neon -O0 -marm -mllvm -verify-machineinstrs %s -S -o - | FileCheck %s --check-prefixes=FP,FP-ARM
+// RUN: %clang --target=armv7-linux-gnueabihf -mfpu=neon -O0 -mthumb -mllvm -verify-machineinstrs %s -S -o - | FileCheck %s --check-prefixes=FP,FP-THUMB
 // RUN: not %{compile} -S -DWITH_CATCH -o %t.s 2>&1 | FileCheck %s --check-prefix=REJECT
 // RUN: %{compile} -S -DCATCH_RETURN_ONLY -o - | FileCheck %s --check-prefix=ORDINARY
 
@@ -30,7 +33,7 @@ extern "C" [[clang::zeroize_on_return]] int protected_cleanup(int value) {
 #else
   volatile unsigned words[6];
   words[1] = value;
-  asm volatile("" : : "r"(words) : "r4", "memory");
+  asm volatile("" : : "r"(words) : "memory");
   Guard guard;
 #ifdef WITH_CATCH
   try {
@@ -56,6 +59,18 @@ extern "C" [[clang::zeroize_on_return]] int protected_cleanup(int value) {
 // CHECK: .personality .Larm_zeroize_personality_0
 // CHECK: .Larm_zeroize_carrier_0:
 // CHECK: bl __cxa_end_cleanup
+// FP-LABEL: protected_cleanup:
+// FP-ARM: .setfp r11, sp
+// FP-THUMB: .setfp r7, sp
+// FP: bx r12
+// FP: .Larm_zeroize_personality_0:
+// FP: add r10, sp, #{{[0-9]+}}
+// FP-NEXT: str r10, [sp, #48]
+// FP-ARM: mov r2, #11
+// FP-THUMB: mov r2, #7
+// FP: bl _Unwind_VRS_Set
+// FP: mov r2, #13
+// FP: bl __gnu_unwind_frame
 // REJECT: error: ARM stack clearing does not support
 // REJECT-NOT: Assertion
 // ORDINARY-LABEL: protected_cleanup:

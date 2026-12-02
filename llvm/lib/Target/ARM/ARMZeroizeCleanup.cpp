@@ -12,8 +12,10 @@
 #include "ARMFrameLowering.h"
 #include "ARMMachineFunctionInfo.h"
 #include "ARMSubtarget.h"
+#include "MCTargetDesc/ARMAddressingModes.h"
 #include "MCTargetDesc/ARMMCAsmInfo.h"
 #include "llvm/CodeGen/MachineFrameInfo.h"
+#include "llvm/CodeGen/MachineInstrBuilder.h"
 #include "llvm/CodeGen/MachineRegisterInfo.h"
 #include "llvm/IR/EHPersonalities.h"
 #include "llvm/IR/Instructions.h"
@@ -56,7 +58,11 @@ static bool hasCleanupOnlyPads(const MachineFunction &MF) {
 static bool hasCleanupTarget(const MachineFunction &MF) {
   const Function &F = MF.getFunction();
   const auto &STI = MF.getSubtarget<ARMSubtarget>();
+  // The resume call is chosen from the triple, the unwind tables from the
+  // exception model. The local personalities exist only as EHABI entries.
   return F.hasZeroizeStack() && F.getCallingConv() == CallingConv::C &&
+         MF.getTarget().getMCAsmInfo().getExceptionHandlingType() ==
+             ExceptionHandling::ARM &&
          STI.isTargetELF() && STI.hasV7Ops() && !STI.isMClass() &&
          !STI.isThumb1Only();
 }
@@ -64,8 +70,11 @@ static bool hasCleanupTarget(const MachineFunction &MF) {
 static bool hasCleanupLayout(const MachineFunction &MF) {
   const auto &STI = MF.getSubtarget<ARMSubtarget>();
   const auto &MFI = MF.getFrameInfo();
-  return !STI.getFrameLowering()->hasFP(MF) && !MF.hasBBSections() &&
-         !MFI.hasVarSizedObjects() && !MFI.hasOpaqueSPAdjustment() &&
+  // A frame pointer is admitted only as an alias of the static frame: it must
+  // address its own save slot, which the AAPCS frame record does not promise.
+  return !(STI.getFrameLowering()->hasFP(MF) && STI.createAAPCSFrameChain()) &&
+         !MF.hasBBSections() && !MFI.hasVarSizedObjects() &&
+         !MFI.hasOpaqueSPAdjustment() &&
          MFI.getMaxAlign() <= STI.getFrameLowering()->getStackAlign() &&
          !STI.getRegisterInfo()->hasStackRealignment(MF);
 }
@@ -79,9 +88,20 @@ static bool hasCleanupEntryProtocol(const MachineFunction &MF) {
              "xray-always";
 }
 
+/// The register holding this function's frame pointer, or no register for an
+/// SP-based frame.
+static MCRegister getCleanupFramePointer(const MachineFunction &MF) {
+  const auto &STI = MF.getSubtarget<ARMSubtarget>();
+  if (!STI.getFrameLowering()->hasFP(MF))
+    return MCRegister();
+  return STI.getFramePointerReg();
+}
+
 static bool hasCleanupRegisters(const MachineFunction &MF) {
   // Personality helpers borrow all these registers across runtime calls.
-  // Restoring a platform-reserved register on return is not sufficient.
+  // Restoring a platform-reserved register on return is not sufficient. The
+  // function's own frame pointer is reserved only within its body; the helpers
+  // save and restore it like any other callee-saved register.
   BitVector Reserved =
       MF.getRegInfo().reservedRegsFrozen()
           ? MF.getRegInfo().getReservedRegs()
@@ -89,7 +109,7 @@ static bool hasCleanupRegisters(const MachineFunction &MF) {
   for (MCRegister R :
        {ARM::R0, ARM::R1, ARM::R2, ARM::R3, ARM::R4, ARM::R5, ARM::R6, ARM::R7,
         ARM::R8, ARM::R9, ARM::R10, ARM::R11, ARM::R12, ARM::LR})
-    if (Reserved.test(R))
+    if (Reserved.test(R) && R != getCleanupFramePointer(MF))
       return false;
   return true;
 }
@@ -115,7 +135,11 @@ static bool isCleanupDeclaration(const Function *Callee) {
 }
 
 bool llvm::isARMZeroizeCleanup(const MachineInstr &MI) {
-  if ((MI.getOpcode() != ARM::BL && MI.getOpcode() != ARM::tBL) ||
+  // On cores with a return-address predictor a direct call that does not
+  // return is selected as BMOVPCB_CALL ("mov lr, pc; b") in ARM mode.
+  static constexpr unsigned DirectCalls[] = {ARM::BL, ARM::tBL,
+                                             ARM::BMOVPCB_CALL};
+  if (!is_contained(DirectCalls, MI.getOpcode()) ||
       !MI.getParent()->succ_empty() || !hasCleanupProtocol(*MI.getMF()) ||
       !isCleanupDeclaration(getCleanupCallee(MI)))
     return false;
@@ -128,10 +152,15 @@ bool llvm::isARMZeroizeCleanup(const MachineInstr &MI) {
              [](const MachineInstr &I) { return I.isMetaInstruction(); });
 }
 
+bool llvm::isARMZeroizeCleanupTransfer(const MachineInstr &MI) {
+  return MI.getOpcode() == ARM::BX_ZEROIZE_CLEANUP ||
+         MI.getOpcode() == ARM::tBX_ZEROIZE_CLEANUP;
+}
+
 bool llvm::hasARMZeroizeCleanup(const MachineFunction &MF) {
   for (const MachineBasicBlock &MBB : MF)
     for (const MachineInstr &MI : MBB)
-      if (isARMZeroizeCleanup(MI) && hasARMZeroizeCleanupFrame(MF) &&
+      if (isARMZeroizeCleanupTransfer(MI) && hasARMZeroizeCleanupFrame(MF) &&
           hasARMZeroizeCleanupInterface(MI))
         return true;
   return false;
@@ -153,7 +182,9 @@ static int getCleanupSaveSlot(const MachineFrameInfo &MFI,
 
 static bool hasBoundedCleanupFrame(const MachineFrameInfo &MFI) {
   // Snapshot size depends on saved GPRs, not the original allocation. Keep the
-  // initial unrolled clearing profile small and its arithmetic representable.
+  // initial unrolled clearing profile small. The helpers form offsets of up to
+  // the frame size plus 16 with a single instruction; CleanupEmitter checks
+  // that each one is a valid ARM modified immediate.
   return MFI.getStackSize() <= 224 && MFI.getStackSize() % 8 == 0 &&
          MFI.getCalleeSavedInfo().size() <= 9 &&
          MFI.getStackSize() >= 4 * MFI.getCalleeSavedInfo().size();
@@ -165,6 +196,8 @@ bool llvm::hasARMZeroizeCleanupFrame(const MachineFunction &MF) {
     return false;
   BitVector Slots(MFI.getCalleeSavedInfo().size());
   bool HasR4 = false, HasLR = false;
+  MCRegister FP = getCleanupFramePointer(MF);
+  bool HasFP = !FP;
   for (const CalleeSavedInfo &CSI : MFI.getCalleeSavedInfo()) {
     int Slot = getCleanupSaveSlot(MFI, CSI);
     if (Slot < 0 || Slots.test(Slot))
@@ -172,8 +205,9 @@ bool llvm::hasARMZeroizeCleanupFrame(const MachineFunction &MF) {
     Slots.set(Slot);
     HasR4 |= CSI.getReg() == ARM::R4;
     HasLR |= CSI.getReg() == ARM::LR && Slot == 0;
+    HasFP |= CSI.getReg() == FP;
   }
-  return HasR4 && HasLR;
+  return HasR4 && HasLR && HasFP;
 }
 
 MCSymbol *llvm::getARMZeroizeSymbol(const MachineFunction &MF, StringRef Kind) {
@@ -261,6 +295,12 @@ static bool hasZeroSelector(const MachineInstr &MI) {
 
 bool llvm::hasARMZeroizeCleanupInterface(const MachineInstr &MI) {
   const auto *TRI = MI.getMF()->getSubtarget().getRegisterInfo();
+  // The call form was matched against the protocol when it was recognized. A
+  // transfer may come from serialized MIR, so it is checked here.
+  if (isARMZeroizeCleanupTransfer(MI) &&
+      (!hasCleanupProtocol(*MI.getMF()) || !MI.getParent()->succ_empty() ||
+       !MI.getOperand(0).isReg() || MI.getOperand(0).getReg() != ARM::R12))
+    return false;
   for (MCRegister R : {ARM::R1, ARM::R2, ARM::R4, ARM::R12, ARM::LR})
     if (!MI.readsRegister(R, TRI))
       return false;
@@ -270,9 +310,81 @@ bool llvm::hasARMZeroizeCleanupInterface(const MachineInstr &MI) {
          hasFixedAddress(MI, ARM::R12, "carrier") && hasZeroSelector(MI);
 }
 
+void llvm::lowerARMZeroizeCleanupExits(MachineFunction &MF) {
+  if (!MF.getFunction().hasZeroizeStack())
+    return;
+  const auto &STI = MF.getSubtarget<ARMSubtarget>();
+  const TargetInstrInfo &TII = *STI.getInstrInfo();
+  for (MachineBasicBlock &MBB : MF) {
+    auto Call = llvm::find_if(MBB, isARMZeroizeCleanup);
+    if (Call == MBB.end() || !hasARMZeroizeCleanupFrame(MF) ||
+        !hasARMZeroizeCleanupInterface(*Call))
+      continue;
+    // The carrier makes the runtime call. What leaves this function is a
+    // branch that never returns, so it defines nothing and preserves nothing;
+    // it keeps the registers the clearing sequence left live at the exit.
+    auto Transfer =
+        BuildMI(MBB, Call, Call->getDebugLoc(),
+                TII.get(STI.isThumb() ? ARM::tBX_ZEROIZE_CLEANUP
+                                      : ARM::BX_ZEROIZE_CLEANUP))
+            .addReg(ARM::R12);
+    for (const MachineOperand &MO : Call->operands())
+      if (MO.isReg() && MO.isImplicit() && MO.isUse() &&
+          MO.getReg() != ARM::R12)
+        Transfer.addReg(MO.getReg(), RegState::Implicit);
+    if (Call->shouldUpdateAdditionalCallInfo())
+      MF.eraseAdditionalCallInfo(&*Call);
+    Call->eraseFromParent();
+  }
+}
+
 namespace {
-// Explicit machine emission keeps the complete private allocation bounded:
-// no compiler-generated spills can appear after its final erasure.
+/// Emits the three ARM-mode routines that stand between a protected function's
+/// erased frame and the unwinder. They are written as machine instructions so
+/// that their whole allocation is known and erased: no compiler-generated
+/// spill can appear after the final clear.
+///
+/// The function reaches the carrier with its callee-saved registers restored,
+/// its frame erased and SP unchanged, R1 = &continuation, R2 = 0 and
+/// R12 = &carrier. From there the unwinder sees two frames that never execute:
+///
+///   install       inside the carrier's unwind range. The personality reports
+///                 this frame instead of installing the landing pad itself, so
+///                 that the frame the unwinder remembers for the later resume
+///                 belongs to the carrier.
+///   continuation  inside the function's own unwind range, after its last
+///                 instruction. Reaching it means the cleanup has finished and
+///                 the frame is gone; the personality then unwinds from the
+///                 carrier's record instead of the erased save slots.
+///
+/// carrier             Pushes the record {incoming R4, incoming LR, 0,
+///                     &continuation}, points R4 at it and calls
+///                     __cxa_end_cleanup. Its unwind recipe pops the last word
+///                     into LR, which makes continuation the next frame. R4
+///                     is not in the recipe, so the record address survives.
+/// personality         The function's personality. See phase().
+/// helper_personality  The carrier's personality. See helperPersonality().
+///
+/// Both personalities share one frame, built by enter() and erased by leave().
+/// Offsets are from SP:
+///
+///    0        fifth argument of _Unwind_VRS_Get/Set: the address SP+48
+///    8 .. 43  copy of the function's callee-save area, laid out so that its
+///             CFA is SP+44; see snapshot()
+///   48        value read or written by _Unwind_VRS_Get/Set
+///   60 .. 95  this routine's own R4-R11 and LR
+///
+/// Register roles between enter() and leave():
+///
+///   R4   unwinder state, the first personality argument
+///   R5   unwind control block, the second
+///   R6   unwind context, the third
+///   R7   PC of the frame being described, then the value for its LR slot
+///   R8   SP the context must hold once this frame has been unwound
+///   R9   virtual R4: the function's R4, or the address of the carrier's record
+///   R10  scratch, and the temporary virtual SP for the replayed recipe
+///   R11  scratch for compareSymbol()
+///   R0-R3 and R12 are argument and call scratch.
 class CleanupEmitter {
   MCStreamer &Out;
   MCContext &Ctx;
@@ -299,10 +411,19 @@ class CleanupEmitter {
              .addReg(0)
              .addReg(0));
   }
+  /// MC takes an ARM modified immediate already encoded as a rotation and an
+  /// eight-bit payload, which equals the value itself only below 256.
+  static unsigned modImm(unsigned Value) {
+    int Encoded = ARM_AM::getSOImmVal(Value);
+    if (Encoded == -1)
+      reportFatalInternalError(
+          "ARM cleanup helper needs an unencodable immediate");
+    return Encoded;
+  }
   void imm(MCRegister Dst, unsigned Value) {
     emit(MCInstBuilder(ARM::MOVi)
              .addReg(Dst)
-             .addImm(Value)
+             .addImm(modImm(Value))
              .addImm(ARMCC::AL)
              .addReg(0)
              .addReg(0));
@@ -311,12 +432,13 @@ class CleanupEmitter {
     emit(MCInstBuilder(Opcode)
              .addReg(Dst)
              .addReg(Src)
-             .addImm(N)
+             .addImm(modImm(N))
              .addImm(ARMCC::AL)
              .addReg(0)
              .addReg(0));
   }
   void memory(unsigned Opcode, MCRegister Reg, MCRegister Base, unsigned N) {
+    assert(N < 4096 && "offset does not fit the imm12 addressing mode");
     emit(MCInstBuilder(Opcode)
              .addReg(Reg)
              .addReg(Base)
@@ -324,6 +446,9 @@ class CleanupEmitter {
              .addImm(ARMCC::AL)
              .addReg(0));
   }
+  /// Load the address of \p Symbol, a label of this section. The assembler
+  /// resolves the pair, so it leaves no MOVW/MOVT relocation and does not
+  /// depend on the subtarget's "no-movt" setting.
   void address(MCRegister Reg, MCSymbol *Symbol) {
     MCSymbol *Here = Ctx.createTempSymbol("cleanup_pc");
     const MCExpr *Delta = MCBinaryExpr::createSub(
@@ -355,7 +480,7 @@ class CleanupEmitter {
   void compare(MCRegister Reg, unsigned Value) {
     emit(MCInstBuilder(ARM::CMPri)
              .addReg(Reg)
-             .addImm(Value)
+             .addImm(modImm(Value))
              .addImm(ARMCC::AL)
              .addReg(0));
   }
@@ -374,6 +499,7 @@ class CleanupEmitter {
   void call(StringRef Name) {
     emit(MCInstBuilder(ARM::BL).addExpr(ref(Ctx.getOrCreateSymbol(Name))));
   }
+  /// Read core register \p Virtual of the unwind context into \p Dst.
   void get(unsigned Virtual, MCRegister Dst) {
     mov(ARM::R0, ARM::R6);
     imm(ARM::R1, 0);
@@ -386,6 +512,7 @@ class CleanupEmitter {
     branch(Failure, ARMCC::NE);
     memory(ARM::LDRi12, Dst, ARM::SP, 48);
   }
+  /// Write \p Src to core register \p Virtual of the unwind context.
   void set(unsigned Virtual, MCRegister Src) {
     memory(ARM::STRi12, Src, ARM::SP, 48);
     mov(ARM::R0, ARM::R6);
@@ -398,6 +525,7 @@ class CleanupEmitter {
     compare(ARM::R0, 0);
     branch(Failure, ARMCC::NE);
   }
+  /// Apply the unwind recipe of the frame the unwinder is processing.
   void unwindFrame() {
     mov(ARM::R0, ARM::R5);
     mov(ARM::R1, ARM::R6);
@@ -417,6 +545,7 @@ class CleanupEmitter {
     label(End);
     Out.emitELFSize(Name, MCBinaryExpr::createSub(ref(End), ref(Name), Ctx));
   }
+  /// Build the 96-byte personality frame and keep the three arguments.
   void enter() {
     Failure = Ctx.createTempSymbol("cleanup_failure");
     Return = Ctx.createTempSymbol("cleanup_return");
@@ -435,6 +564,7 @@ class CleanupEmitter {
     mov(ARM::R5, ARM::R1);
     mov(ARM::R6, ARM::R2);
   }
+  /// Return R0, erasing the frame, the scratch registers and the flags.
   void leave() {
     branch(Return);
     label(Failure);
@@ -459,6 +589,8 @@ class CleanupEmitter {
     arithmetic(ARM::ADDri, ARM::SP, ARM::SP, 96);
     emit(MCInstBuilder(ARM::BX).addReg(ARM::LR));
   }
+  /// Give the function's unwind recipe a copy of its save slots to read, with
+  /// LR taken from R7 and R4 from R9, and leave the matching virtual SP in R10.
   void snapshot() {
     const auto &MFI = MF.getFrameInfo();
     // Map the original save slots onto a bounded private interval ending at
@@ -473,10 +605,35 @@ class CleanupEmitter {
       memory(ARM::STRi12, Value, ARM::SP,
              44 + MFI.getObjectOffset(CSI.getFrameIdx()));
     }
+    // The prologue leaves a frame pointer addressing its own save slot, and
+    // the unwind recipe restarts virtual SP from it. Point it at the copy of
+    // that slot so the recipe never rereads the erased frame. The value just
+    // captured above is what the recipe then restores.
+    if (MCRegister FP = getCleanupFramePointer(MF))
+      for (const CalleeSavedInfo &CSI : MFI.getCalleeSavedInfo())
+        if (CSI.getReg() == FP) {
+          arithmetic(ARM::ADDri, ARM::R10, ARM::SP,
+                     44 + MFI.getObjectOffset(CSI.getFrameIdx()));
+          set(Ctx.getRegisterInfo()->getEncodingValue(FP), ARM::R10);
+        }
     unsigned Size = MFI.getStackSize();
     arithmetic(Size > 44 ? ARM::SUBri : ARM::ADDri, ARM::R10, ARM::SP,
                Size > 44 ? Size - 44 : 44 - Size);
   }
+  /// The function's personality. Three cases, all ending at Step, which replays
+  /// the function's own recipe against the snapshot and then installs R8 as SP:
+  ///
+  ///   PC == continuation  The carrier has been unwound and R4 addresses its
+  ///                       record. Take the function's R4 and LR from it and
+  ///                       step to the caller, whose SP is the record address
+  ///                       plus 16 plus the frame size.
+  ///   resuming, any PC    An unwinder that resumes with the PC it installed
+  ///                       calls this personality directly, with R4 already
+  ///                       addressing the record. Step to continuation and
+  ///                       leave R4 alone; the next call takes the case above.
+  ///   otherwise           Ask __gxx_personality_v0. If it installs a cleanup,
+  ///                       park the landing pad in virtual R2 and step to
+  ///                       install; the helper personality completes it.
   void phase() {
     MCSymbol *Name = symbol("personality");
     start(Name);
@@ -526,6 +683,10 @@ class CleanupEmitter {
     leave();
     end(Name);
   }
+  /// The carrier's personality. At install on a first visit it moves the
+  /// landing pad parked in virtual R2 into PC and installs the context.
+  /// Otherwise, which is how an unwinder that resumes with the personality it
+  /// cached at install arrives, it unwinds the carrier's frame.
   void helperPersonality() {
     MCSymbol *Name = symbol("helper_personality");
     start(Name);
@@ -552,6 +713,8 @@ class CleanupEmitter {
     MCSymbol *Name = symbol("carrier");
     start(Name);
     MCSymbol *Physical = Ctx.createTempSymbol("physical_carrier");
+    // Return-PC lookup adjusts by one byte, so install needs an instruction of
+    // this routine in front of it. Neither it nor install executes.
     branch(Physical);
     emit(MCInstBuilder(ARM::HINT).addImm(0).addImm(ARMCC::AL).addReg(0));
     label(symbol("install"));

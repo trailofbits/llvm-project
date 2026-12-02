@@ -1980,18 +1980,15 @@ void ARMAsmPrinter::LowerKCFI_CHECK(const MachineInstr &MI) {
 }
 
 void ARMAsmPrinter::emitInstruction(const MachineInstr *MI) {
-  if (isARMZeroizeCleanup(*MI)) {
-    if (!hasARMZeroizeCleanupFrame(*MF) ||
-        !hasARMZeroizeCleanupInterface(*MI)) {
-      MF->getFunction().getContext().diagnose(DiagnosticInfoUnsupported{
-          MF->getFunction(), "ARM cleanup clearing has an invalid final interface"});
-      return;
-    }
-    auto Transfer = MCInstBuilder(AFI->isThumbFunction() ? ARM::tBX : ARM::BX)
-                        .addReg(ARM::R12);
-    if (AFI->isThumbFunction())
-      Transfer.addImm(ARMCC::AL).addReg(0);
-    EmitToStreamer(*OutStreamer, Transfer);
+  // A cleanup call that PEI did not replace was never cleared, and a transfer
+  // is only meaningful with the frame and register values the carrier expects.
+  if (isARMZeroizeCleanup(*MI) ||
+      (isARMZeroizeCleanupTransfer(*MI) &&
+       (!hasARMZeroizeCleanupFrame(*MF) ||
+        !hasARMZeroizeCleanupInterface(*MI)))) {
+    MF->getFunction().getContext().diagnose(DiagnosticInfoUnsupported{
+        MF->getFunction(),
+        "ARM cleanup clearing has an invalid final interface"});
     return;
   }
   ARM_MC::verifyInstructionPredicates(MI->getOpcode(),

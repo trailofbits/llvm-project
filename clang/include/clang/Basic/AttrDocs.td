@@ -8866,10 +8866,12 @@ calling convention:
   the owned frame and NZCV before calling ``_Unwind_Resume``. The unwinder
   recovers the caller's return address from the shadow stack.
 * On ARMv7-A/R ELF in ARM or Thumb-2 mode, the initial EHABI profile supports
-  SP-based fixed frames up to 224 bytes with contiguous saved R4-R11/LR slots,
-  including R4 and LR, and cleanup-only landing pads. Frame pointers, saved VFP
-  registers, catch/filter/terminate actions, and reserved working registers
-  R0-R12/LR, including platform-reserved R9, are excluded. The compiler restores
+  fixed frames up to 224 bytes with contiguous saved R4-R11/LR slots, including
+  R4 and LR, and cleanup-only landing pads. The compiler saves R4 when needed.
+  A frame pointer is supported when it addresses its own save slot; the AAPCS
+  frame chain is not. Saved VFP registers, catch/filter/terminate actions, and
+  reserved working registers R0-R12/LR other than the function's own frame
+  pointer, including platform-reserved R9, are excluded. The compiler restores
   incoming registers and erases the original frame before allocating a separate
   16-byte carrier below it. The carrier stores only restored incoming R4/LR,
   zero, and one constant continuation per function. Its pointer derives only

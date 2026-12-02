@@ -2642,6 +2642,14 @@ let isBranch = 1, isTerminator = 1, isBarrier = 1, isIndirectBranch = 1 in {
   }
 }
 
+// Final transfer of a protected EHABI cleanup exit. PEI replaces the call to
+// __cxa_end_cleanup with this branch to the function's private carrier once
+// the frame has been erased; see ARMZeroizeCleanup.cpp.
+let isBranch = 1, isTerminator = 1, isBarrier = 1, isIndirectBranch = 1 in
+def BX_ZEROIZE_CLEANUP : ARMPseudoExpand<(outs), (ins GPR:$dst), 4, IIC_Br, [],
+                                         (BX GPR:$dst)>,
+                         Requires<[IsARM, HasV4T]>, Sched<[WriteBr]>;
+
 // SP is marked as a use to prevent stack-pointer assignments that appear
 // immediately before calls from potentially appearing dead.
 let isCall = 1,

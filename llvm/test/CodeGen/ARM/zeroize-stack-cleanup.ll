@@ -1,12 +1,41 @@
 ; RUN: llc -mtriple=armv7-linux-gnueabihf -mattr=+neon -verify-machineinstrs < %s | FileCheck %s
 ; RUN: llc -mtriple=thumbv7-linux-gnueabihf -mattr=+neon -verify-machineinstrs < %s | FileCheck %s
+; RUN: llc -mtriple=armv7-linux-gnueabihf -mattr=+neon -verify-machineinstrs \
+; RUN:   -stop-after=prolog-epilog < %s | FileCheck %s --check-prefix=MIR
+; RUN: llc -mtriple=thumbv7-linux-gnueabihf -mattr=+neon -verify-machineinstrs \
+; RUN:   -stop-after=prolog-epilog < %s | FileCheck %s --check-prefix=MIR
+; A core with a return-address predictor selects the call that does not return
+; as "mov lr, pc; b" in ARM mode. That form is the same exit.
+; RUN: llc -mtriple=armv7-linux-gnueabihf -mattr=+neon -mcpu=cortex-a9 \
+; RUN:   -stop-before=prolog-epilog < %s | FileCheck %s --check-prefix=NOLINK
+; RUN: llc -mtriple=armv7-linux-gnueabihf -mattr=+neon -mcpu=cortex-a9 \
+; RUN:   -verify-machineinstrs < %s | FileCheck %s
+; RUN: llc -mtriple=armv7-linux-gnueabihf -mattr=+neon -mcpu=cortex-a9 \
+; RUN:   -verify-machineinstrs -stop-after=prolog-epilog < %s \
+; RUN:   | FileCheck %s --check-prefix=MIR
 ; RUN: llc -mtriple=armv7-linux-gnueabihf -mattr=+neon -verify-machineinstrs -filetype=obj < %s -o %t.o
 ; RUN: llvm-readobj --unwind %t.o | FileCheck %s --check-prefix=UNWIND
+; The address pairs are resolved by the assembler, so "no-movt" objects still
+; carry no MOVW/MOVT relocation.
+; RUN: llc -mtriple=armv7-linux-gnueabihf -mattr=+neon,+no-movt -filetype=obj < %s -o %t.nomovt.o
+; RUN: llvm-readobj -r %t.nomovt.o \
+; RUN:   | FileCheck %s --check-prefix=NOMOVT --implicit-check-not=MOVW --implicit-check-not=MOVT
+; RUN: llc -mtriple=thumbv7-linux-gnueabihf -mattr=+neon,+no-movt -filetype=obj < %s -o %t.nomovt.thumb.o
+; RUN: llvm-readobj -r %t.nomovt.thumb.o \
+; RUN:   | FileCheck %s --check-prefix=NOMOVT --implicit-check-not=MOVW --implicit-check-not=MOVT
 ; RUN: sed 's/\[6 x i32\]/[54 x i32]/g' %s | llc -mtriple=armv7-linux-gnueabihf \
 ; RUN:   -mattr=+neon -verify-machineinstrs | FileCheck %s --check-prefix=LIMIT
 ; RUN: sed 's/\[6 x i32\]/[56 x i32]/g' %s > %t.large
 ; RUN: not llc -mtriple=armv7-linux-gnueabihf -mattr=+neon %t.large -o /dev/null 2>&1 \
 ; RUN:   | FileCheck %s --check-prefix=FRAME-ERROR
+; RUN: sed 's/"frame-pointer"="none"/"frame-pointer"="all"/' %s | llc \
+; RUN:   -mtriple=armv7-linux-gnueabihf -mattr=+neon -verify-machineinstrs \
+; RUN:   | FileCheck %s --check-prefix=FP
+; RUN: sed 's/"frame-pointer"="none"/"frame-pointer"="all"/' %s | not llc \
+; RUN:   -mtriple=armv7-linux-gnueabihf -mattr=+neon,+aapcs-frame-chain \
+; RUN:   -o /dev/null 2>&1 | FileCheck %s --check-prefix=ERROR
+; RUN: not llc -mtriple=armv7-linux-gnueabihf -mattr=+neon -exception-model=dwarf \
+; RUN:   %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=ERROR
 ; RUN: sed 's/"frame-pointer"="none"/safestack/' %s > %t.safestack
 ; RUN: not llc -mtriple=armv7-linux-gnueabihf -mattr=+neon %t.safestack -o /dev/null 2>&1 \
 ; RUN:   | FileCheck %s --check-prefix=ERROR
@@ -30,12 +59,21 @@ declare void @action()
 declare void @cleanup_event() nounwind
 declare i32 @__gxx_personality_v0(...)
 
+; The exit leaves PEI as the branch that is emitted, not as the call it replaces.
+; MIR-LABEL: name: cleanup
+; MIR-NOT: {{BL|BMOVPCB_CALL}} {{.*}}@__cxa_end_cleanup
+; MIR: {{t?}}BX_ZEROIZE_CLEANUP $r12, implicit $sp, implicit $r1, implicit $r2, implicit $r4, implicit $lr
+; MIR-NOT: {{BL|BMOVPCB_CALL}} {{.*}}@__cxa_end_cleanup
+; MIR-LABEL: name: minimal
+; NOMOVT: R_ARM_CALL
+; NOLINK: BMOVPCB_CALL @__cxa_end_cleanup
+
 define i32 @cleanup(i32 %value) #0 personality ptr @__gxx_personality_v0 {
 entry:
   %words = alloca [6 x i32], align 4
   %slot = getelementptr [6 x i32], ptr %words, i32 0, i32 1
   store volatile i32 %value, ptr %slot
-  call void asm sideeffect "", "r,~{r4},~{memory}"(ptr %words)
+  call void asm sideeffect "", "r,~{memory}"(ptr %words)
   invoke void @action() to label %return unwind label %cleanup
 return:
   %result = load volatile i32, ptr %slot
@@ -100,7 +138,42 @@ attributes #0 = { "zeroize-stack"="used" "zero-call-used-regs"="all-gpr" "zeroiz
 ; LIMIT: .pad #216
 ; LIMIT: bx r12
 ; LIMIT: add r8, r9, #240
-; FRAME-ERROR: error: {{.*}}ARM cleanup clearing requires the supported SP-based frame recipe
+; FRAME-ERROR: error: {{.*}}ARM cleanup clearing requires the supported fixed frame recipe
 ; FRAME-ERROR-NOT: Assertion
 ; ERROR: error: {{.*}}ARM stack clearing does not support
 ; ERROR-NOT: Assertion
+
+; Nothing here lives in a callee-saved register, so the frame would otherwise
+; save only LR and an alignment filler. The carrier still needs an R4 slot.
+define void @minimal() #0 personality ptr @__gxx_personality_v0 {
+entry:
+  invoke void @action() to label %return unwind label %cleanup
+return:
+  ret void
+cleanup:
+  %exception = landingpad { ptr, i32 } cleanup
+  call void @cleanup_event()
+  resume { ptr, i32 } %exception
+}
+
+; CHECK-LABEL: minimal:
+; CHECK: .save {r4, lr}
+; CHECK: movw r12, :lower16:(.Larm_zeroize_carrier_1-
+; CHECK: bx r12
+; CHECK: .Larm_zeroize_carrier_1:
+
+; A frame pointer addresses its own save slot. The personality redirects R11
+; to the private copy of that slot before replaying the unwind recipe.
+; FP-LABEL: cleanup:
+; FP: .save {r4, r10, r11, lr}
+; FP: .setfp r11, sp, #8
+; FP: bx r12
+; FP: .Larm_zeroize_personality_0:
+; FP: str r9, [sp, #28]
+; FP: add r10, sp, #36
+; FP-NEXT: str r10, [sp, #48]
+; FP: mov r2, #11
+; FP: bl _Unwind_VRS_Set
+; FP: mov r2, #13
+; FP: bl _Unwind_VRS_Set
+; FP: bl __gnu_unwind_frame
