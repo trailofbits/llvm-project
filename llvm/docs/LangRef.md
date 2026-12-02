@@ -2822,7 +2822,8 @@ fn -> other_fn -> other_fn ; fn is norecurse
     or ZA/ZT0 protocols, Windows,
     and other calling conventions are diagnosed. XRay entry/exit instrumentation
     is unsupported because it can run after clearing; an explicit `xray-never`
-    opt-out remains supported. Ordinary tail calls are disabled for this request.
+    opt-out remains supported. Ordinary tail calls are disabled for this request;
+    mandatory tail calls are diagnosed.
     Exceptional exits and shadow call stacks are diagnosed except for the
     fixed-frame cleanup and Android shadow-stack configurations below.
 

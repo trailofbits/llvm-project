@@ -44,6 +44,7 @@
 #include "llvm/CodeGenTypes/MachineValueType.h"
 #include "llvm/IR/Argument.h"
 #include "llvm/IR/Attributes.h"
+#include "llvm/IR/DiagnosticInfo.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/Type.h"
 #include "llvm/IR/Value.h"
@@ -1370,7 +1371,17 @@ bool AArch64CallLowering::lowerCall(MachineIRBuilder &MIRBuilder,
       isEligibleForTailCallOptimization(MIRBuilder, Info, InArgs, OutArgs);
 
   // We must emit a tail call if we have musttail.
-  if (Info.IsMustTailCall && !CanTailCallOpt) {
+  if (Info.IsMustTailCall && !CanTailCallOpt &&
+      (F.hasZeroizeStack() || F.hasFnAttribute("zeroize-flags"))) {
+    // A function that clears its stack or flags returns through its own
+    // epilogue, so it has no tail calls. Report the conflict and lower an
+    // ordinary call.
+    // TODO: Profile what giving up tail calls costs these functions: each
+    // such call keeps a frame and adds a return.
+    F.getContext().diagnose(DiagnosticInfoUnsupported(
+        F, "AArch64 stack or flags clearing does not support musttail",
+        MIRBuilder.getDL()));
+  } else if (Info.IsMustTailCall && !CanTailCallOpt) {
     // There are types of incoming/outgoing arguments we can't handle yet, so
     // it doesn't make sense to actually die here like in ISelLowering. Instead,
     // fall back to SelectionDAG and let it try to handle this.

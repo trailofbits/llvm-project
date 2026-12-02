@@ -10366,9 +10366,20 @@ AArch64TargetLowering::LowerCall(CallLoweringInfo &CLI,
       ++NumTailCalls;
   }
 
-  if (!IsTailCall && CLI.CB && CLI.CB->isMustTailCall())
-    report_fatal_error("failed to perform tail call elimination on a call "
-                       "site marked musttail");
+  if (!IsTailCall && CLI.CB && CLI.CB->isMustTailCall()) {
+    // A function that clears its stack or flags returns through its own
+    // epilogue, so it has no tail calls. Report the conflict and lower an
+    // ordinary call.
+    // TODO: Profile what giving up tail calls costs these functions: each
+    // such call keeps a frame and adds a return.
+    const Function &CallerF = MF.getFunction();
+    if (!CallerF.hasZeroizeStack() && !CallerF.hasFnAttribute("zeroize-flags"))
+      report_fatal_error("failed to perform tail call elimination on a call "
+                         "site marked musttail");
+    DAG.getContext()->diagnose(DiagnosticInfoUnsupported(
+        CallerF, "AArch64 stack or flags clearing does not support musttail",
+        DL.getDebugLoc()));
+  }
 
   // Get a count of how many bytes are to be pushed on the stack.
   unsigned NumBytes = CCInfo.getStackSize();

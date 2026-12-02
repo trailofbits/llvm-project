@@ -2,9 +2,13 @@
 ; RUN: not llc -mtriple=armv7-none-eabi %t/interrupt.ll -o /dev/null 2>&1 | FileCheck %s
 ; RUN: not llc -mtriple=armv7-none-eabi %t/cleanup.ll -o /dev/null 2>&1 | FileCheck %s
 ; RUN: not llc -mtriple=thumbv7-none-eabi -mattr=-dsp %t/ordinary.ll -o /dev/null 2>&1 | FileCheck %s
-; RUN: not --crash llc -mtriple=armv7-none-eabi %t/musttail.ll -o /dev/null 2>&1 | FileCheck %s --check-prefix=TAIL
+; RUN: not llc -mtriple=armv7-none-eabi %t/musttail.ll -o /dev/null 2>&1 | FileCheck %s --check-prefix=TAIL
+; RUN: not llc -mtriple=armv7-none-eabi -O0 %t/musttail.ll -o /dev/null 2>&1 | FileCheck %s --check-prefix=TAIL
+; RUN: not llc -mtriple=thumbv7-none-eabi %t/musttail.ll -o /dev/null 2>&1 | FileCheck %s --check-prefix=TAIL
+; RUN: not llc -mtriple=thumbv6m-none-eabi %t/musttail.ll -o /dev/null 2>&1 | FileCheck %s --check-prefix=TAIL
 ; CHECK: error: {{.*}}"zeroize-flags" is not supported by this target or exit protocol
-; TAIL: failed to perform tail call elimination on a call site marked musttail
+; TAIL-NOT: LLVM ERROR
+; TAIL: error: {{.*}}in function mandatory {{.*}}ARM stack or flags clearing does not support musttail
 
 ;--- interrupt.ll
 define arm_aapcscc void @irq() "interrupt"="IRQ" "zeroize-flags" { ret void }
