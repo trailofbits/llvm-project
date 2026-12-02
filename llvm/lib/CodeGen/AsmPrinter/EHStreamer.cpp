@@ -342,8 +342,14 @@ void EHStreamer::computeCallSiteTable(
     if (&MBB == &Asm->MF->back() || MBB.isEndSection()) {
       // If some instruction between the previous try-range and the end of the
       // function may throw, create a call-site entry with no landing pad for
-      // the region following the try-range.
-      if (SawPotentiallyThrowing && !IsSJLJ) {
+      // the region following the try-range. A return address the target
+      // emitted after the last block is in that region as well: a personality
+      // routine treats an address without an entry as a call that must not
+      // throw.
+      if ((SawPotentiallyThrowing ||
+           (&MBB == &Asm->MF->back() &&
+            Asm->hasReturnAddressAfterFunctionBody())) &&
+          !IsSJLJ) {
         CallSiteEntry Site = {LastLabel, CallSiteRanges.back().FragmentEndLabel,
                               nullptr, 0};
         CallSites.push_back(Site);

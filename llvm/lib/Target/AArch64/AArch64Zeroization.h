@@ -33,8 +33,13 @@ bool isAArch64ZeroizeCarrierResume(const MachineInstr &MI);
 /// Whether PEI established the constant continuation and retained caller state.
 bool hasAArch64ZeroizeCarrierInterface(const MachineInstr &MI);
 
+/// The continuation whose address PEI placed in X1 for the transfer \p MI, or
+/// null if \p MI does not have the carrier interface.
+MCSymbol *getAArch64ZeroizeCarrierContinuation(const MachineInstr &MI);
+
 /// One public-control continuation per protected function, shared by its exits.
-MCSymbol *getAArch64ZeroizeContinuation(const MachineFunction &MF);
+/// A temporary symbol, created on first use.
+MCSymbol *getAArch64ZeroizeContinuation(MachineFunction &MF);
 
 /// Whether this calls one of the recognized C++ unwind-transfer entry points.
 bool isAArch64ZeroizeUnwindResume(const MachineInstr &MI);

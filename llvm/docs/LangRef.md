@@ -2934,11 +2934,16 @@ fn -> other_fn -> other_fn ; fn is norecurse
     allocation, and the unwinder restores the caller's X21 from it. This is not
     an allowance for arbitrary compiler-created values or protected temporaries.
     Helper and unwinder storage remain outside the original function's frame.
+    The linker may route the helper's call to `_Unwind_Resume` through a PLT
+    entry or veneer, which sets X16 and X17 to addresses fixed at link or load
+    time.
 
     The local helper protocol requires an ordinary fixed frame without SVE,
-    SME, return-address signing, shadow call stack, basic-block sections, or the
-    unsupported layouts and instrumentation listed above. Other personalities
-    and calling conventions, and functions reserving X1 or X21, remain
+    SME, return-address signing, shadow call stack, Guarded Control Stack,
+    basic-block sections, or the unsupported layouts and instrumentation listed
+    above. The helper reports a continuation that no call pushed onto a guarded
+    stack. Other personalities
+    and calling conventions, ILP32, and functions reserving X1 or X21, remain
     unsupported. It does not implement ARM32 EHABI cleanup clearing or protect
     an exception that bypasses an explicit cleanup transfer.
 
