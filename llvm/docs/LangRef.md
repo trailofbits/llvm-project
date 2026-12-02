@@ -2800,8 +2800,8 @@ fn -> other_fn -> other_fn ; fn is norecurse
     contains that entire address after a POP, LFENCE and indirect jump. Other
     covered registers retain their existing clearing and ABI obligations. The
     epilogue diagnoses a return without a verifiable full-register replacement.
-    Other exception protocols, XRay instrumentation and return thunks are
-    unsupported. Ordinary tail-call optimization is disabled and
+    Split stacks, other exception protocols, XRay instrumentation and return
+    thunks are unsupported. Ordinary tail-call optimization is disabled and
     mandatory tail calls are diagnosed. The flags sequence does not write stack
     memory after stack clearing.
 
