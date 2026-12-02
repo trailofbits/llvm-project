@@ -2887,8 +2887,10 @@ fn -> other_fn -> other_fn ; fn is norecurse
     replaying the unwind recipe. Saved VFP registers, reserved working registers
     R0-R12/LR other than the function's own frame pointer (including a
     platform-reserved R9), and the unsupported layouts and instrumentation
-    listed above are excluded. Ordinary returns following a local catch remain
-    governed by the ordinary-return rules.
+    listed above are excluded. Long calls are also excluded for a function that
+    resumes unwinding, and the DWARF exception model is not supported. Ordinary
+    returns following a local catch remain governed by the ordinary-return
+    rules.
 
     At a terminal direct `__cxa_end_cleanup` transfer, the compiler restores
     incoming saved registers and erases the whole original allocation without
