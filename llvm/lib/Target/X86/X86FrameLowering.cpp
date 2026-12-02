@@ -40,9 +40,11 @@
 #include "llvm/MC/MCAsmInfo.h"
 #include "llvm/MC/MCObjectFileInfo.h"
 #include "llvm/MC/MCSymbol.h"
+#include "llvm/Support/CommandLine.h"
 #include "llvm/Support/LEB128.h"
 #include "llvm/Target/TargetOptions.h"
 #include <cstdlib>
+#include <optional>
 
 #define DEBUG_TYPE "x86-fl"
 
@@ -52,6 +54,12 @@ STATISTIC(NumFrameExtraProbe,
 STATISTIC(NumFunctionUsingPush2Pop2, "Number of functions using push2/pop2");
 
 using namespace llvm;
+
+// A string store has a fixed start-up cost, so short clears keep the loop.
+static cl::opt<unsigned> ZeroizeStackStringStoreThreshold(
+    "x86-zeroize-stack-string-store-threshold", cl::Hidden, cl::init(256),
+    cl::desc("Minimum number of bytes that X86 stack clearing erases with a "
+             "string store instead of a loop"));
 
 bool llvm::requireWinX64UnwindV3(const MachineFunction &MF) {
   const Function &Fn = MF.getFunction();
@@ -1364,6 +1372,70 @@ static MachineBasicBlock *emitZeroizeLoop(MachineBasicBlock &MBB,
   return Tail;
 }
 
+namespace {
+/// Registers for a string-store clear. REP STOSQ fixes the pointer in RDI, the
+/// count in RCX and the stored value in RAX.
+struct ZeroizeStringStoreRegs {
+  /// Holds a live RAX across the clear, or is invalid when RAX is dead.
+  MCRegister SavedRAX;
+};
+} // namespace
+
+/// Returns the registers for a string-store clear at \p InsertPt, or nullopt
+/// when RDI or RCX is live there, or RAX is live and nothing can hold it.
+static std::optional<ZeroizeStringStoreRegs>
+getZeroizeStringStoreRegs(const MachineBasicBlock &MBB,
+                          MachineBasicBlock::const_iterator InsertPt) {
+  const MachineFunction &MF = *MBB.getParent();
+  const MachineRegisterInfo &MRI = MF.getRegInfo();
+  LiveRegUnits Live(*MF.getSubtarget().getRegisterInfo());
+  zeroizeLiveUnitsAt(Live, MBB, InsertPt);
+  auto IsFree = [&](MCRegister Reg) {
+    return !MRI.isReserved(Reg) && Live.available(Reg);
+  };
+  if (!IsFree(X86::RDI) || !IsFree(X86::RCX) || MRI.isReserved(X86::RAX))
+    return std::nullopt;
+  if (Live.available(X86::RAX))
+    return ZeroizeStringStoreRegs{};
+  for (MCRegister Reg :
+       {X86::R11, X86::R10, X86::R9, X86::R8, X86::RDX, X86::RSI})
+    if (IsFree(Reg))
+      return ZeroizeStringStoreRegs{Reg};
+  return std::nullopt;
+}
+
+/// Erases \p Size bytes, a multiple of eight, with REP STOSQ. Unlike the loop
+/// this neither splits the block nor writes the flags. The direction flag is
+/// clear here, as the ABI requires at every call and return.
+static void emitZeroizeStringStore(MachineBasicBlock &MBB,
+                                   MachineBasicBlock::iterator InsertPt,
+                                   uint64_t Size,
+                                   const ZeroizeStringStoreRegs &Regs) {
+  MachineFunction &MF = *MBB.getParent();
+  const X86InstrInfo &TII = *MF.getSubtarget<X86Subtarget>().getInstrInfo();
+  const X86MachineFunctionInfo &X86FI = *MF.getInfo<X86MachineFunctionInfo>();
+  int64_t Start = int64_t(MF.getFrameInfo().getStackSize()) -
+                  int64_t(X86FI.getZeroizeStackSize());
+  DebugLoc DL = InsertPt->getDebugLoc();
+  addRegOffset(BuildMI(MBB, InsertPt, DL, TII.get(X86::LEA64r), X86::RDI),
+               X86::RSP, false, Start);
+  BuildMI(MBB, InsertPt, DL, TII.get(X86::MOV64ri32), X86::RCX)
+      .addImm(Size / 8);
+  if (Regs.SavedRAX)
+    BuildMI(MBB, InsertPt, DL, TII.get(X86::MOV64rr), Regs.SavedRAX)
+        .addReg(X86::RAX);
+  // MOV leaves the flags alone, which XOR would not.
+  BuildMI(MBB, InsertPt, DL, TII.get(X86::MOV64ri32), X86::RAX).addImm(0);
+  BuildMI(MBB, InsertPt, DL, TII.get(X86::REP_STOSQ_64))
+      .addMemOperand(MF.getMachineMemOperand(
+          MachinePointerInfo(),
+          MachineMemOperand::MOStore | MachineMemOperand::MOVolatile,
+          LocationSize::precise(Size), Align(8)));
+  if (Regs.SavedRAX)
+    BuildMI(MBB, InsertPt, DL, TII.get(X86::MOV64rr), X86::RAX)
+        .addReg(Regs.SavedRAX);
+}
+
 static Error validateZeroizeFrameSize(const MachineFunction &MF) {
   const MachineFrameInfo &MFI = MF.getFrameInfo();
   const X86MachineFunctionInfo &X86FI = *MF.getInfo<X86MachineFunctionInfo>();
@@ -1478,7 +1550,18 @@ void X86FrameLowering::emitZeroizeStack(MachineBasicBlock &MBB,
   // basic-block section starts with the ordinary saved-register unwind rules.
   uint64_t LoopSize = Size > 64 ? alignDown(Size - SaveSize, 8) : 0;
   MachineBasicBlock *Tail = &MBB;
-  if (LoopSize) {
+  std::optional<ZeroizeStringStoreRegs> StringStore;
+  if (LoopSize && LoopSize >= ZeroizeStackStringStoreThreshold)
+    StringStore = getZeroizeStringStoreRegs(MBB, InsertPt);
+  if (StringStore) {
+    // The pointer, the count and any copy of RAX are scratch. RAX itself is
+    // left holding zero or its original value.
+    ScratchRegs.set(X86::RDI);
+    ScratchRegs.set(X86::RCX);
+    if (StringStore->SavedRAX)
+      ScratchRegs.set(StringStore->SavedRAX);
+    emitZeroizeStringStore(MBB, InsertPt, LoopSize, *StringStore);
+  } else if (LoopSize) {
     auto Work = getZeroizeLoopScratch(MBB, InsertPt);
     if (!Work) {
       Fail(toString(Work.takeError()));

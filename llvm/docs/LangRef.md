@@ -2887,8 +2887,11 @@ fn -> other_fn -> other_fn ; fn is norecurse
     SafeStack, split stacks, variadic functions, XRay instrumentation or events,
     flag intrinsics requiring transient stack storage, other exceptional exits,
     return thunks, and LVI return hardening outside the joint ordinary-return
-    protocol above are unsupported. Clearing loops
-    require two dead caller-saved registers and dead condition flags. Ordinary tail calls are disabled,
+    protocol above are unsupported. A clear of at least 256 bytes uses a
+    string store when RDI and RCX are dead at the exit; a live RAX is kept in
+    a free caller-saved register across it. Other clears above 64 bytes use a
+    loop, which requires two dead caller-saved registers and dead condition
+    flags. Ordinary tail calls are disabled,
     and mandatory tail calls are diagnosed. This stack clear alone does not
     request final condition-flag clearing.
 
