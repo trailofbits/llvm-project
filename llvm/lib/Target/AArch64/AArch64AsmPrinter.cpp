@@ -50,6 +50,7 @@
 #include "llvm/CodeGen/TargetRegisterInfo.h"
 #include "llvm/IR/DataLayout.h"
 #include "llvm/IR/DebugInfoMetadata.h"
+#include "llvm/IR/DiagnosticInfo.h"
 #include "llvm/IR/Mangler.h"
 #include "llvm/IR/Module.h"
 #include "llvm/MC/MCAsmInfo.h"
@@ -111,11 +112,11 @@ class AArch64AsmPrinter : public AsmPrinter {
       SectionToImportedFunctionCalls;
   unsigned PAuthIFuncNextUniqueID = 1;
   MCSymbol *ZeroizeResumeContinuation = nullptr;
-  std::map<uint64_t, MCSymbol *> ZeroizeResumeThunks;
+  MCSymbol *ZeroizeResumeThunk = nullptr;
 
   void emitZeroizeResume(const MachineInstr &MI);
   void emitZeroizeContinuation();
-  void emitZeroizeResumeThunks();
+  void emitZeroizeResumeThunk();
 
 public:
   static char ID;
@@ -313,6 +314,7 @@ public:
 
   bool runOnMachineFunction(MachineFunction &MF) override {
     ZeroizeResumeContinuation = nullptr;
+    ZeroizeResumeThunk = nullptr;
     const Function &F = MF.getFunction();
     if ((F.hasFnAttribute("zeroize-flags") ||
          F.hasFnAttribute("zero-call-used-regs")) &&
@@ -347,6 +349,7 @@ public:
 
     // Emit the rest of the function body.
     emitFunctionBody();
+    emitZeroizeResumeThunk();
 
     // Emit the XRay table for this function.
     emitXRayTable();
@@ -374,6 +377,9 @@ private:
   void PrintDebugValueComment(const MachineInstr *MI, raw_ostream &OS);
 
   void emitFunctionBodyEnd() override;
+  bool hasReturnAddressAfterFunctionBody() const override {
+    return ZeroizeResumeContinuation;
+  }
   void emitGlobalAlias(const Module &M, const GlobalAlias &GA) override;
 
   MCSymbol *GetCPISymbol(unsigned CPID) const override;
@@ -1055,7 +1061,6 @@ static void emitAuthenticatedPointer(MCStreamer &OutStreamer,
 
 void AArch64AsmPrinter::emitEndOfAsmFile(Module &M) {
   emitHwasanMemaccessSymbols(M);
-  emitZeroizeResumeThunks();
 
   const Triple &TT = TM.getTargetTriple();
   if (TT.isOSBinFormatMachO()) {
@@ -1179,17 +1184,29 @@ void AArch64AsmPrinter::emitFunctionBodyEnd() {
 }
 
 void AArch64AsmPrinter::emitZeroizeResume(const MachineInstr &MI) {
-  uint64_t Size = MF->getFrameInfo().getStackSize();
-  MCSymbol *&Thunk = ZeroizeResumeThunks[Size];
-  if (!Thunk)
-    Thunk = OutContext.createTempSymbol("zeroize_resume_thunk");
-  ZeroizeResumeContinuation = getAArch64ZeroizeContinuation(*MF);
-  assert(hasAArch64ZeroizeCarrierInterface(MI) &&
-         "missing cleanup carrier interface");
+  if (!ZeroizeResumeThunk)
+    ZeroizeResumeThunk = OutContext.createTempSymbol("zeroize_resume_thunk");
+  // Define the symbol whose address frame lowering placed in X1. The function
+  // has one continuation, so every transfer in it must name the same one.
+  MCSymbol *Continuation = getAArch64ZeroizeCarrierContinuation(MI);
+  assert(Continuation && "missing cleanup carrier interface");
+  if (ZeroizeResumeContinuation && ZeroizeResumeContinuation != Continuation)
+    MF->getFunction().getContext().diagnose(DiagnosticInfoUnsupported{
+        MF->getFunction(), "AArch64 stack clearing found cleanup transfers "
+                           "with different continuations"});
+  ZeroizeResumeContinuation = Continuation;
+  // The continuation and its unwind row are emitted once, at the end of the
+  // function body. Frame lowering rejects every request for split sections
+  // that it can see. Do not emit a carrier it could not have foreseen.
+  if (MF->hasBBSections())
+    MF->getFunction().getContext().diagnose(DiagnosticInfoUnsupported{
+        MF->getFunction(), "AArch64 stack clearing cannot emit a cleanup "
+                           "transfer in a function split across sections"});
   // PEI has restored the caller context, erased the original allocation and
   // materialized the constant continuation. A call would overwrite its LR.
   EmitToStreamer(MCInstBuilder(AArch64::B)
-                     .addExpr(MCSymbolRefExpr::create(Thunk, OutContext)));
+                     .addExpr(MCSymbolRefExpr::create(ZeroizeResumeThunk,
+                                                      OutContext)));
 }
 
 void AArch64AsmPrinter::emitZeroizeContinuation() {
@@ -1213,17 +1230,19 @@ void AArch64AsmPrinter::emitZeroizeContinuation() {
   EmitToStreamer(MCInstBuilder(AArch64::BRK).addImm(0));
 }
 
-void AArch64AsmPrinter::emitZeroizeResumeThunks() {
-  if (ZeroizeResumeThunks.empty())
+void AArch64AsmPrinter::emitZeroizeResumeThunk() {
+  MCSymbol *Thunk = ZeroizeResumeThunk;
+  if (!Thunk)
     return;
-  auto ThunkSTI = std::make_unique<AArch64Subtarget>(
-      TM.getTargetTriple(), TM.getTargetCPU(), TM.getTargetCPU(),
-      TM.getTargetFeatureString(), TM, true);
-  STI = ThunkSTI.get();
-  OutStreamer->switchSection(getObjFileLowering().getTextSection());
+  const uint64_t Size = MF->getFrameInfo().getStackSize();
+  // The thunk follows the function in the function's section. The branch to
+  // it is then a displacement the assembler resolves: no linker has to extend
+  // it through a veneer, which would write X16 after the register clears, and
+  // the thunk shares the section's group and flags.
+  OutStreamer->switchSection(MF->getSection());
   const MCExpr *Resume = MCSymbolRefExpr::create(
       OutContext.getOrCreateSymbol("_Unwind_Resume"), OutContext);
-  for (const auto &[Size, Thunk] : ZeroizeResumeThunks) {
+  {
     emitAlignment(Align(4));
     OutStreamer->emitSymbolAttribute(Thunk, MCSA_ELF_TypeFunction);
     OutStreamer->emitLabel(Thunk);
@@ -1273,7 +1292,6 @@ void AArch64AsmPrinter::emitZeroizeResumeThunks() {
                    MCSymbolRefExpr::create(End, OutContext),
                    MCSymbolRefExpr::create(Thunk, OutContext), OutContext));
   }
-  STI = nullptr;
 }
 
 /// GetCPISymbol - Return the symbol for the specified constant pool entry.
@@ -3388,7 +3406,10 @@ void AArch64AsmPrinter::emitInstruction(const MachineInstr *MI) {
   });
 #endif
 
-  if (isAArch64ZeroizeCarrierResume(*MI) &&
+  // Frame lowering decided whether this exit uses the carrier and recorded
+  // that on the instruction. Follow it: function properties can change after
+  // frame lowering, and the frame is already erased.
+  if (isAArch64ZeroizeUnwindResume(*MI) &&
       hasAArch64ZeroizeCarrierInterface(*MI)) {
     emitZeroizeResume(*MI);
     return;

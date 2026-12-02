@@ -625,6 +625,11 @@ public:
   /// function.
   virtual void emitFunctionBodyEnd() {}
 
+  /// Whether the target emitted a return address after the last basic block
+  /// that an unwinder can find in a frame of this function. The exception
+  /// table then has to cover the code up to the end of the function.
+  virtual bool hasReturnAddressAfterFunctionBody() const { return false; }
+
   /// Targets can override this to emit stuff at the start of a basic block.
   /// By default, this method prints the label for the specified
   /// MachineBasicBlock, an alignment (if present) and a comment describing it

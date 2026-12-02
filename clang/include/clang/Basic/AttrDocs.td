@@ -8854,8 +8854,9 @@ calling convention:
   those slots and keeps the fixed frame allocated at ``_Unwind_Resume``.
   A cleanup can also catch a matching C++ exception and let another exception
   propagate to the caller.
-* On AArch64 ELF, an ordinary fixed frame can use a compiler-local cleanup
-  helper without SVE, SME, return-address signing, or a shadow call stack.
+* On AArch64 LP64 ELF, an ordinary fixed frame can use a compiler-local
+  cleanup helper without SVE, SME, return-address signing, a shadow call
+  stack, or a Guarded Control Stack.
   The compiler restores saved caller registers and clears the original frame.
   The helper allocates separate storage strictly below the erased frame and
   calls ``_Unwind_Resume``. Its unwind rules preserve the original function's

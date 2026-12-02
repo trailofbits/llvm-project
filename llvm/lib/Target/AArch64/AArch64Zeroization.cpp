@@ -26,6 +26,7 @@
 #include "llvm/IR/EHPersonalities.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/LLVMContext.h"
+#include "llvm/IR/Module.h"
 #include "llvm/MC/MCContext.h"
 #include "llvm/Target/TargetMachine.h"
 
@@ -130,18 +131,23 @@ bool llvm::isAArch64ZeroizeShadowResume(const MachineInstr &MI) {
          });
 }
 
-MCSymbol *llvm::getAArch64ZeroizeContinuation(const MachineFunction &MF) {
-  return MF.getContext().getOrCreateSymbol(Twine(".Lzeroize_resume_") +
-                                           Twine(MF.getFunctionNumber()));
+MCSymbol *llvm::getAArch64ZeroizeContinuation(MachineFunction &MF) {
+  auto &AFI = *MF.getInfo<AArch64FunctionInfo>();
+  // A temporary cannot be claimed by a symbol of the module, whatever its
+  // name is.
+  if (!AFI.getZeroizeContinuation())
+    AFI.setZeroizeContinuation(
+        MF.getContext().createTempSymbol("zeroize_resume_"));
+  return AFI.getZeroizeContinuation();
 }
 
-bool llvm::hasAArch64ZeroizeCarrierInterface(const MachineInstr &MI) {
+MCSymbol *
+llvm::getAArch64ZeroizeCarrierContinuation(const MachineInstr &MI) {
   const MachineFunction &MF = *MI.getMF();
   const auto *TRI = MF.getSubtarget().getRegisterInfo();
   for (MCRegister Reg : {AArch64::X1, AArch64::X21, AArch64::LR})
     if (!MI.readsRegister(Reg, TRI))
-      return false;
-  const MCSymbol *Continuation = getAArch64ZeroizeContinuation(MF);
+      return nullptr;
   SmallVector<const MachineInstr *, 2> Definitions;
   for (auto I = MI.getIterator(); I != MI.getParent()->begin();) {
     --I;
@@ -152,18 +158,31 @@ bool llvm::hasAArch64ZeroizeCarrierInterface(const MachineInstr &MI) {
     }
   }
   if (Definitions.size() != 2)
-    return false;
+    return nullptr;
   const MachineInstr &Add = *Definitions[0], &Page = *Definitions[1];
-  return Add.getOpcode() == AArch64::ADDXri &&
-         Add.getOperand(1).getReg() == AArch64::X1 &&
-         Add.getOperand(2).isMCSymbol() &&
-         Add.getOperand(2).getMCSymbol() == Continuation &&
-         Add.getOperand(2).getTargetFlags() ==
-             (AArch64II::MO_PAGEOFF | AArch64II::MO_NC) &&
-         Add.getOperand(3).getImm() == 0 && Page.getOpcode() == AArch64::ADRP &&
-         Page.getOperand(1).isMCSymbol() &&
-         Page.getOperand(1).getMCSymbol() == Continuation &&
-         Page.getOperand(1).getTargetFlags() == AArch64II::MO_PAGE;
+  if (Page.getOpcode() != AArch64::ADRP || !Page.getOperand(1).isMCSymbol() ||
+      Page.getOperand(1).getTargetFlags() != AArch64II::MO_PAGE)
+    return nullptr;
+  MCSymbol *Continuation = Page.getOperand(1).getMCSymbol();
+  // The function's own record is absent when the function was read back from
+  // MIR. The two halves of the address must still name one symbol.
+  const MCSymbol *Recorded =
+      MF.getInfo<AArch64FunctionInfo>()->getZeroizeContinuation();
+  if (Recorded && Recorded != Continuation)
+    return nullptr;
+  if (Add.getOpcode() != AArch64::ADDXri ||
+      Add.getOperand(1).getReg() != AArch64::X1 ||
+      !Add.getOperand(2).isMCSymbol() ||
+      Add.getOperand(2).getMCSymbol() != Continuation ||
+      Add.getOperand(2).getTargetFlags() !=
+          (AArch64II::MO_PAGEOFF | AArch64II::MO_NC) ||
+      Add.getOperand(3).getImm() != 0)
+    return nullptr;
+  return Continuation;
+}
+
+bool llvm::hasAArch64ZeroizeCarrierInterface(const MachineInstr &MI) {
+  return getAArch64ZeroizeCarrierContinuation(MI) != nullptr;
 }
 
 static bool hasSupportedZeroizeABI(const MachineFunction &MF) {
@@ -321,6 +340,26 @@ static bool hasUntrackedZeroizeStorage(const MachineFunction &MF) {
   return false;
 }
 
+/// Whether the function, or the object it is emitted into, is marked for a
+/// Guarded Control Stack.
+static bool usesGuardedControlStack(const Function &F) {
+  if (F.hasFnAttribute("guarded-control-stack"))
+    return true;
+  const auto *GCS = mdconst::extract_or_null<ConstantInt>(
+      F.getParent()->getModuleFlag("guarded-control-stack"));
+  return GCS && !GCS->isZero();
+}
+
+/// Whether the function's blocks may be placed in more than one section.
+/// The passes that do so run after frame lowering, so MF.hasBBSections() is
+/// not yet set when the carrier is selected. Use what requests them instead.
+static bool mayUseBBSections(const MachineFunction &MF) {
+  const TargetMachine &TM = MF.getTarget();
+  return MF.hasBBSections() ||
+         TM.getBBSectionsType() != BasicBlockSection::None ||
+         TM.Options.EnableMachineFunctionSplitter;
+}
+
 static bool hasCarrierResumeProtocol(const MachineFunction &MF) {
   const Function &F = MF.getFunction();
   const auto &STI = MF.getSubtarget<AArch64Subtarget>();
@@ -328,8 +367,14 @@ static bool hasCarrierResumeProtocol(const MachineFunction &MF) {
   return F.getCallingConv() == CallingConv::C && !STI.isXRegisterReserved(1) &&
          !STI.isXRegisterReserved(21) && !STI.hasSVE() && !STI.hasSME() &&
          !AFI.shouldSignReturnAddress(MF) &&
-         !F.hasFnAttribute(Attribute::ShadowCallStack) && !MF.hasBBSections() &&
-         AFI.needsDwarfUnwindInfo(MF);
+         !F.hasFnAttribute(Attribute::ShadowCallStack) &&
+         !mayUseBBSections(MF) &&
+         // The thunk reports a continuation that no call pushed onto the
+         // guarded stack, which an unwinder checking that stack rejects.
+         !usesGuardedControlStack(F) &&
+         // The continuation's unwind rules read the saved LR and X21 with an
+         // address-sized dereference, which is half a register under ILP32.
+         !STI.isTargetILP32() && AFI.needsDwarfUnwindInfo(MF);
 }
 
 bool llvm::isAArch64ZeroizeCarrierResume(const MachineInstr &MI) {

@@ -190,6 +190,10 @@ class AArch64FunctionInfo final : public MachineFunctionInfo {
   /// epilogue when using PC as a second salt (FEAT_PAuth_LR)
   MCSymbol *SignInstrLabel = nullptr;
 
+  /// The continuation that a zeroizing cleanup transfer reports to the
+  /// unwinder. One per function, created when frame lowering first needs it.
+  MCSymbol *ZeroizeContinuation = nullptr;
+
   /// BranchTargetEnforcement enables placing BTI instructions at potential
   /// indirect branch destinations.
   bool BranchTargetEnforcement = false;
@@ -578,6 +582,9 @@ public:
 
   MCSymbol *getSigningInstrLabel() const { return SignInstrLabel; }
   void setSigningInstrLabel(MCSymbol *Label) { SignInstrLabel = Label; }
+
+  MCSymbol *getZeroizeContinuation() const { return ZeroizeContinuation; }
+  void setZeroizeContinuation(MCSymbol *Label) { ZeroizeContinuation = Label; }
 
   bool isMTETagged() const { return IsMTETagged; }
 
