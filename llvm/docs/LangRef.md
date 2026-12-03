@@ -2708,9 +2708,13 @@ fn -> other_fn -> other_fn ; fn is norecurse
     data in state that is outside the caller's clearing coverage without a
     diagnostic.
 
-    Emitted clears remain live through late machine optimizations. Return
-    hardening may subsequently reuse a cleared register for the return address
-    (X86 LVI) or an authentication check (AArch64 tail calls).
+    Emitted clears remain live through late machine optimizations. X86 LVI
+    return hardening may subsequently reuse a cleared register for the return
+    address. On AArch64, a return-address or KCFI check before a tail call
+    counts as a use of its scratch registers and clears each one the mode
+    selects. An authenticated tail call clears X16 and X17 likewise, except
+    the target or discriminator that its branch reads. The machine outliner
+    does not outline from a function with this request.
 
     On AArch64 ELF, Darwin and Windows, a non-streaming function using the C
     or fast calling convention with FP enabled can preserve D8–D15 while

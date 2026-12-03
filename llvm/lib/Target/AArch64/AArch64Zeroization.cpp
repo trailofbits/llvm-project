@@ -299,6 +299,26 @@ void AArch64FrameLowering::emitZeroizeFlags(
   ClearedRegs.set(AArch64::NZCV);
 }
 
+bool llvm::clearsAArch64ExitScratch(const MachineFunction &MF, MCRegister Reg) {
+  using namespace ZeroCallUsedRegs;
+  const Function &F = MF.getFunction();
+  ZeroCallUsedRegsKind Kind = getZeroCallUsedRegsKind(F);
+  // Frame lowering clears nothing in a naked function. The argument-only
+  // modes never select these registers.
+  if (Kind == ZeroCallUsedRegsKind::Skip ||
+      (static_cast<unsigned>(Kind) & ONLY_ARG) ||
+      F.hasFnAttribute(Attribute::Naked))
+    return false;
+  const MachineRegisterInfo &MRI = MF.getRegInfo();
+  if (MRI.isReserved(Reg))
+    return false;
+  const auto &TRI = *MF.getSubtarget().getRegisterInfo();
+  for (const MCPhysReg *CSR = MRI.getCalleeSavedRegs(); *CSR; ++CSR)
+    if (TRI.regsOverlap(*CSR, Reg))
+      return false;
+  return true;
+}
+
 bool llvm::shouldVerifyAArch64ZeroizedRegisters(const MachineFunction &MF) {
   const Function &F = MF.getFunction();
   Attribute Regs = F.getFnAttribute("zero-call-used-regs");

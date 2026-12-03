@@ -125,6 +125,44 @@ TEST(InstSizes, Authenticated) {
             isAuthInst);
 }
 
+// A KCFI check before a tail call clears the scratch registers that register
+// clearing selects. Branch relaxation asks for the size while the check is
+// still bundled with the call.
+TEST(InstSizes, KCFITailCallAfterRegisterClearing) {
+  std::unique_ptr<TargetMachine> TM = createTargetMachine();
+  ASSERT_TRUE(TM);
+  auto [ST, II] = createInstrInfo(TM.get());
+
+  const char *Clears = "    $x16 = MOVZXi 0, 0\n"
+                       "    $x17 = MOVZXi 0, 0\n";
+  const char *Check =
+      "KCFI_CHECK $x0, 12345678, implicit-def $x9, implicit-def $x16, "
+      "implicit-def $x17, implicit-def $nzcv\n";
+  const char *TailCall = "TCRETURNri $x0, 0, csr_aarch64_aapcs, implicit $sp\n";
+  std::string Unbundled =
+      std::string(Clears) + "    " + Check + "    " + TailCall;
+  std::string Bundled =
+      std::string(Clears) +
+      "    BUNDLE implicit-def $x9, implicit-def $x16, implicit-def $x17, "
+      "implicit-def $nzcv, implicit $x0, implicit $sp {\n      " +
+      Check + "      " + TailCall + "    }\n";
+
+  auto ExpectSize = [](unsigned Size, bool Protected) {
+    return [=](AArch64InstrInfo &II, MachineFunction &MF) {
+      if (Protected)
+        MF.getFunction().addFnAttr("zero-call-used-regs", "all-gpr");
+      auto I = std::next(MF.begin()->begin(), 2);
+      EXPECT_EQ(Size, II.getInstSizeInBytes(*I));
+    };
+  };
+
+  // The check is 24 bytes and the tail call 4. Each clear adds 4.
+  runChecks(TM.get(), II.get(), "", Unbundled, ExpectSize(24, false));
+  runChecks(TM.get(), II.get(), "", Unbundled, ExpectSize(32, true));
+  runChecks(TM.get(), II.get(), "", Bundled, ExpectSize(28, false));
+  runChecks(TM.get(), II.get(), "", Bundled, ExpectSize(36, true));
+}
+
 TEST(InstSizes, STACKMAP) {
   std::unique_ptr<TargetMachine> TM = createTargetMachine();
   ASSERT_TRUE(TM);
