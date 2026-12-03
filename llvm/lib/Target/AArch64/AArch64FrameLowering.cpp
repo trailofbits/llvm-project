@@ -1300,14 +1300,28 @@ void AArch64FrameLowering::emitZeroCallUsedRegs(
         recordAArch64ZeroizationObligation(MI, VerifiedRegs, RegsToZero, Live);
   }
 
-  // The predicate clears go first when they need the mode test: it borrows a
-  // general-purpose register that is cleared below.
+  auto SEHEpilogueEnd = MBBI;
+  auto SEHEpilogueStart = MBBI;
+  if (MBBI != MBB.begin() &&
+      std::prev(MBBI)->getOpcode() == AArch64::SEH_EpilogEnd) {
+    SEHEpilogueEnd = std::prev(MBBI);
+    for (MachineInstr &MI : reverse(make_range(MBB.begin(), SEHEpilogueEnd)))
+      if (MI.getOpcode() == AArch64::SEH_EpilogStart) {
+        SEHEpilogueStart = MI.getIterator();
+        break;
+      }
+  }
+
   MachineBasicBlock *ClearMBB = &MBB;
   MachineBasicBlock *PredicateMBB = nullptr;
+  // The mode test borrows a general-purpose register that is cleared below.
   if (PredicatesOnlyIfStreaming) {
+    // Keep the conditional path outside the recorded Windows epilogue.
+    LiveRegUnits Needed =
+        getZeroCallUsedRegsExitUnits(MBB, SEHEpilogueStart, TRI);
     MCRegister Scratch;
     for (MCRegister Reg : GPRsToZero.set_bits()) {
-      if (Reg != AArch64::FP) {
+      if (Reg != AArch64::FP && Needed.available(Reg)) {
         Scratch = Reg;
         break;
       }
@@ -1318,12 +1332,12 @@ void AArch64FrameLowering::emitZeroCallUsedRegs(
     if (!Scratch)
       Reason = "no general-purpose register is being cleared that could hold "
                "the streaming mode";
-    else if (isNZCVReadFrom(MBB, MBBI, TRI))
+    else if (isNZCVReadFrom(MBB, SEHEpilogueStart, TRI))
       Reason = "the streaming mode test would overwrite flags needed at the "
                "exit";
     if (!Reason) {
       ClearMBB = emitStreamingOnlyPredicateClears(PredicatesToZero, Scratch,
-                                                  MBB, MBBI, DL);
+                                                  MBB, SEHEpilogueStart, DL);
       PredicateMBB = ClearMBB->getPrevNode();
     } else {
       MF.getFunction().getContext().diagnose(DiagnosticInfoUnsupported{
@@ -1347,20 +1361,28 @@ void AArch64FrameLowering::emitZeroCallUsedRegs(
   // callee has already restored Dn. On a register-only resume the unwinder
   // can recover Dn from its stack slot and the physical Dn can be dead.
   Live.addLiveOuts(*ClearMBB);
+  // A Windows epilogue reload into Dn also zeroes the upper lane. Clear the
+  // remaining lanes before the recorded epilogue.
   for (unsigned Q = AArch64::Q8; Q <= AArch64::Q15; ++Q) {
     if (!RegsToZero.test(TRI.getSubReg(Q, AArch64::dsub_hi)))
       continue;
+    MCRegister D = TRI.getSubReg(Q, AArch64::dsub);
+    if (any_of(make_range(SEHEpilogueStart, MBBI), [&](const MachineInstr &MI) {
+          return MI.modifiesRegister(D, &TRI);
+        }))
+      continue;
     MachineInstrBuilder MIB;
     if (STI.isNeonAvailable())
-      MIB = BuildMI(*ClearMBB, MBBI, DL, TII.get(AArch64::INSvi64gpr), Q)
+      MIB = BuildMI(*ClearMBB, SEHEpilogueStart, DL,
+                    TII.get(AArch64::INSvi64gpr), Q)
                 .addReg(Q, RegState::Undef)
                 .addImm(1)
                 .addReg(AArch64::XZR);
     else
-      MIB = BuildMI(*ClearMBB, MBBI, DL, TII.get(AArch64::FMOVXDHighr), Q)
+      MIB = BuildMI(*ClearMBB, SEHEpilogueStart, DL,
+                    TII.get(AArch64::FMOVXDHighr), Q)
                 .addReg(AArch64::XZR)
                 .addImm(1);
-    MCRegister D = TRI.getSubReg(Q, AArch64::dsub);
     MIB.addReg(D, RegState::Implicit | getUndefRegState(Live.available(D)));
   }
 
@@ -1368,6 +1390,12 @@ void AArch64FrameLowering::emitZeroCallUsedRegs(
     BuildMI(*ClearMBB, MBBI, DL, TII.get(AArch64::PFALSE), PReg);
   if (FFRScratch)
     BuildMI(*ClearMBB, MBBI, DL, TII.get(AArch64::WRFFR)).addReg(FFRScratch);
+
+  // These clears change no state the unwinder restores. Mark them for SEH
+  // annotation after PEI has recorded the liveness of the inserted defs.
+  if (SEHEpilogueEnd != MBBI)
+    for (MachineInstr &MI : make_range(std::next(SEHEpilogueEnd), MBBI))
+      MI.setFlag(MachineInstr::FrameDestroy);
 
   if (PredicateMBB)
     fullyRecomputeLiveIns({ClearMBB, PredicateMBB});
@@ -4028,6 +4056,30 @@ MachineBasicBlock::iterator tryMergeAdjacentSTG(MachineBasicBlock::iterator II,
 }
 } // namespace
 
+static void finishWin64RegisterClearingEpilogues(MachineFunction &MF) {
+  const auto &TII = *MF.getSubtarget<AArch64Subtarget>().getInstrInfo();
+  for (MachineBasicBlock &MBB : MF) {
+    auto Terminator = MBB.getFirstTerminator();
+    auto End = find_if(make_range(MBB.begin(), Terminator),
+                       [](const MachineInstr &MI) {
+                         return MI.getOpcode() == AArch64::SEH_EpilogEnd;
+                       });
+    if (End == Terminator)
+      continue;
+
+    // Every instruction in the epilogue needs an unwind opcode through the
+    // return. Represent the volatile register writes with SEH nops.
+    auto I = std::next(End);
+    while (I != Terminator && I->getFlag(MachineInstr::FrameDestroy)) {
+      auto Clear = I++;
+      BuildMI(MBB, I, Clear->getDebugLoc(), TII.get(AArch64::SEH_Nop))
+          .setMIFlag(MachineInstr::FrameDestroy);
+    }
+    if (I != std::next(End))
+      MBB.splice(I, &MBB, End);
+  }
+}
+
 void AArch64FrameLowering::processFunctionBeforeFrameIndicesReplaced(
     MachineFunction &MF, RegScavenger *RS = nullptr) const {
   for (auto &BB : MF)
@@ -4035,6 +4087,9 @@ void AArch64FrameLowering::processFunctionBeforeFrameIndicesReplaced(
       if (StackTaggingMergeSetTag)
         II = tryMergeAdjacentSTG(II, this, RS);
     }
+
+  if (MF.hasWinCFI() && MF.getFunction().hasFnAttribute("zero-call-used-regs"))
+    finishWin64RegisterClearingEpilogues(MF);
 
   // By the time this method is called, most of the prologue/epilogue code is
   // already emitted, whether its location was affected by the shrink-wrapping

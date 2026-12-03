@@ -346,9 +346,6 @@ static void stashEntryDbgValues(MachineBasicBlock &MBB,
       MI->removeFromParent();
 }
 
-static ZeroCallUsedRegs::ZeroCallUsedRegsKind
-getZeroCallUsedRegsKind(const Function &F);
-
 /// Keep the false path intact, including explicit branches or further
 /// conditional returns. Branch around the new epilogue before it can change
 /// either the predicate or an operand of the continuation.
@@ -1455,30 +1452,6 @@ void PEIImpl::insertPrologEpilogCode(MachineFunction &MF) {
   if (MF.getFunction().getCallingConv() == CallingConv::HiPE)
     for (MachineBasicBlock *SaveBlock : SaveBlocks)
       TFI.adjustForHiPEPrologue(MF, *SaveBlock);
-}
-
-/// The clearing "zero-call-used-regs" asks for. No attribute means Skip.
-static ZeroCallUsedRegs::ZeroCallUsedRegsKind
-getZeroCallUsedRegsKind(const Function &F) {
-  using namespace ZeroCallUsedRegs;
-
-  if (!F.hasFnAttribute("zero-call-used-regs"))
-    return ZeroCallUsedRegsKind::Skip;
-
-  return StringSwitch<ZeroCallUsedRegsKind>(
-             F.getFnAttribute("zero-call-used-regs").getValueAsString())
-      .Case("skip", ZeroCallUsedRegsKind::Skip)
-      .Case("used-gpr-arg", ZeroCallUsedRegsKind::UsedGPRArg)
-      .Case("used-gpr", ZeroCallUsedRegsKind::UsedGPR)
-      .Case("used-arg", ZeroCallUsedRegsKind::UsedArg)
-      .Case("used", ZeroCallUsedRegsKind::Used)
-      .Case("all-gpr-arg", ZeroCallUsedRegsKind::AllGPRArg)
-      .Case("all-gpr", ZeroCallUsedRegsKind::AllGPR)
-      .Case("all-arg", ZeroCallUsedRegsKind::AllArg)
-      .Case("all", ZeroCallUsedRegsKind::All)
-      // An unrecognized mode means the widest one, as LangRef fixes for an
-      // unrecognized "zeroize-stack" mode: it must not clear less than asked.
-      .Default(ZeroCallUsedRegsKind::All);
 }
 
 /// The name of the callee of \p MI, for a call to a known symbol, or the empty

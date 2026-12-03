@@ -1,0 +1,22 @@
+# RUN: llc -mtriple=x86_64-pc-windows-msvc -mattr=+avx -verify-machineinstrs \
+# RUN:   -run-pass=prolog-epilog %s -o - | FileCheck %s
+
+# An undef use of the wider register reads nothing, so the bits above the
+# preserved XMM register are still cleared.
+
+--- |
+  define void @undef_wide_exit() "zero-call-used-regs"="all" {
+    ret void
+  }
+...
+---
+name:            undef_wide_exit
+tracksRegLiveness: true
+body:             |
+  bb.0:
+    ; CHECK-LABEL: name: undef_wide_exit
+    ; CHECK:      $xmm6 = VMOVAPSrr $xmm6
+    ; CHECK-NEXT: $xmm7 = VMOVAPSrr $xmm7
+    ; CHECK:      RET 0, implicit undef $ymm6
+    RET 0, implicit undef $ymm6
+...

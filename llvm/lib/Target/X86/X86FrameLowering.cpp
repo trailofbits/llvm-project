@@ -883,6 +883,44 @@ void X86FrameLowering::emitZeroCallUsedRegs(BitVector RegsToZero,
   for (MCRegister Reg : MasksToZero.set_bits())
     TII.buildClearRegister(Reg, MBB, MBBI, DL);
 
+  // A convention that preserves an XMM register, as Win64 does for XMM6-15,
+  // leaves the bits above it call-used. A callee can fill them without the
+  // function ever naming the register, so "all" clears them at every exit. A
+  // VEX move of the register to itself keeps the low 128 bits and zeroes the
+  // rest. An exit that reads the wider register needs those bits.
+  auto IsWiderRegNeeded = [&](MCRegister XMM) {
+    for (const MachineInstr &MI : make_range(MBBI, MBB.end()))
+      for (const MachineOperand &MO : MI.operands())
+        if (MO.isReg() && MO.getReg() && !(MO.isUse() && MO.isUndef()) &&
+            TRI->isSuperRegister(XMM, MO.getReg()))
+          return true;
+    return false;
+  };
+  if (STI.hasAVX() && getZeroCallUsedRegsKind(MF.getFunction()) ==
+                          ZeroCallUsedRegs::ZeroCallUsedRegsKind::All) {
+    // The Windows unwinder recognizes an epilogue by its instructions, so
+    // nothing may follow the stack restore but the return. The moves go in
+    // front of the epilogue, where the frame is still intact. The preserved
+    // registers have been reloaded by then.
+    MachineBasicBlock::iterator MovePt = MBBI;
+    for (MachineInstr &MI : reverse(make_range(MBB.begin(), MBBI)))
+      if (MI.getOpcode() == X86::SEH_BeginEpilogue) {
+        MovePt = MI.getIterator();
+        break;
+      }
+    // An exit with no epilogue, such as an unwind resume, does not reload a
+    // register the function saved, and the register can be dead there.
+    LiveRegUnits Live(*TRI);
+    Live.addLiveOuts(MBB);
+    for (const MachineInstr &MI : reverse(make_range(MovePt, MBB.end())))
+      if (!MI.isDebugInstr())
+        Live.stepBackward(MI);
+    for (const MCPhysReg *CS = MF.getRegInfo().getCalleeSavedRegs(); *CS; ++CS)
+      if (X86::VR128RegClass.contains(*CS) && !IsWiderRegNeeded(*CS))
+        BuildMI(MBB, MovePt, DL, TII.get(X86::VMOVAPSrr), *CS)
+            .addReg(*CS, getUndefRegState(Live.available(*CS)));
+  }
+
   reportUncleared(MF, *TRI, NoInstruction,
                   "this subtarget has no instruction to clear");
   reportUncleared(MF, *TRI, NoSequence,

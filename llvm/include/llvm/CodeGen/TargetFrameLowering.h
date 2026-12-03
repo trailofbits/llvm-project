@@ -16,6 +16,7 @@
 #include "llvm/ADT/BitVector.h"
 #include "llvm/CodeGen/MachineBasicBlock.h"
 #include "llvm/CodeGen/MachineOptimizationRemarkEmitter.h"
+#include "llvm/Support/CodeGen.h"
 #include "llvm/Support/Compiler.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/TypeSize.h"
@@ -24,6 +25,7 @@
 namespace llvm {
   class BitVector;
   class CalleeSavedInfo;
+  class Function;
   class MachineFunction;
   class RegScavenger;
 
@@ -623,6 +625,11 @@ public:
 protected:
   virtual bool hasFPImpl(const MachineFunction &MF) const = 0;
 };
+
+/// The clearing "zero-call-used-regs" asks of \p F. No attribute means Skip,
+/// and an empty or unrecognized value means All.
+LLVM_ABI ZeroCallUsedRegs::ZeroCallUsedRegsKind
+getZeroCallUsedRegsKind(const Function &F);
 
 } // End llvm namespace
 
