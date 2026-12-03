@@ -15,6 +15,7 @@ class LiveRegUnits;
 class MachineFunction;
 class MachineInstr;
 class MachineOperand;
+class MCRegister;
 class MCSymbol;
 
 /// Whether the fixed-width ELF register contract can be checked in this
@@ -23,6 +24,12 @@ bool shouldVerifyAArch64ZeroizedRegisters(const MachineFunction &MF);
 
 /// Whether the base ELF ABI exposes fixed-width V8–V15 upper halves.
 bool hasAArch64ZeroizeUpperLaneABI(const MachineFunction &MF);
+
+/// Whether "zero-call-used-regs" selects the 64-bit GPR \p Reg once the
+/// function has written it. A check or branch sequence emitted with a tail
+/// call writes X9, X16 or X17 after frame lowering has cleared the selected
+/// registers, so it must leave each selected one zero for the callee.
+bool clearsAArch64ExitScratch(const MachineFunction &MF, MCRegister Reg);
 
 /// Whether this is the supported Android SCS transfer to _Unwind_Resume.
 bool isAArch64ZeroizeShadowResume(const MachineInstr &MI);
