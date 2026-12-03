@@ -10,12 +10,12 @@
 ; RUN: llc -mtriple=aarch64-unknown-linux-gnu -mattr=+sme -verify-machineinstrs \
 ; RUN:   %t/compatible.ll -o - | FileCheck %s --check-prefix=COMPAT-SME
 
-; Register clearing does not select ZA or ZT0. Shared state is the caller's
-; or is the function's result, and a function that creates the state turns ZA
-; off before it returns.
+; Register clearing does not select ZA or ZT0. The SME interface determines
+; whether ZA stays active across a return.
 
 ;--- registers.ll
 declare void @llvm.aarch64.sme.zero(i32)
+declare void @llvm.aarch64.sme.ldr.zt.p0(i32, ptr)
 
 ; The only write to ZA is the function's own, and ZA is off at the return.
 define i64 @new_za(i64 %x) "zero-call-used-regs"="all" "aarch64_new_za" {
@@ -30,16 +30,27 @@ define i64 @new_za(i64 %x) "zero-call-used-regs"="all" "aarch64_new_za" {
   ret i64 %x
 }
 
-define i64 @new_zt0(i64 %x) "zero-call-used-regs"="all" "aarch64_new_zt0" {
+define ptr @new_zt0(ptr %src) "zero-call-used-regs"="all" "aarch64_new_zt0" {
 ; CHECK-LABEL: new_zt0:
 ; CHECK: smstart za
-; CHECK-NEXT: zero {za}
+; CHECK-NEXT: ldr zt0, [x{{[0-9]+}}]
 ; CHECK-NEXT: smstop za
 ; CHECK-NOT: zero
 ; CHECK-NOT: smstart
 ; CHECK: ret
-  call void @llvm.aarch64.sme.zero(i32 255)
-  ret i64 %x
+  call void @llvm.aarch64.sme.ldr.zt.p0(i32 0, ptr %src)
+  ret ptr %src
+}
+
+define ptr @shared_za_new_zt0(ptr %src) "zero-call-used-regs"="all" "aarch64_inout_za" "aarch64_new_zt0" {
+; CHECK-LABEL: shared_za_new_zt0:
+; CHECK-NOT: smstop za
+; CHECK: ldr zt0, [x0]
+; CHECK-NOT: smstop za
+; CHECK-NOT: zero
+; CHECK: ret
+  call void @llvm.aarch64.sme.ldr.zt.p0(i32 0, ptr %src)
+  ret ptr %src
 }
 
 ; Shared state is left as the function has it. The general-purpose registers
