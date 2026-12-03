@@ -18,4 +18,19 @@
 # RUN: not llc -mtriple=x86_64-linux-gnu -mattr=+sahf,+lvi-cfi -start-after=unpack-mi-bundles -filetype=obj -verify-machineinstrs=0 %t.sp.mir -o /dev/null 2>&1 | FileCheck %s
 # RUN: sed '/^    FAKE_USE/{h;s/.*/    MOV64mr $rsp, 1, $noreg, 0, $noreg, $rax/;p;g;}' %t.mir > %t.slot.mir
 # RUN: not llc -mtriple=x86_64-linux-gnu -mattr=+sahf,+lvi-cfi -start-after=unpack-mi-bundles -filetype=obj -verify-machineinstrs=0 %t.slot.mir -o /dev/null 2>&1 | FileCheck %s
+# Without SAHF the last write to the scratch register is a full-width zero
+# move. A zero immediate is accepted; any other value is not a clear.
+# RUN: llc -mtriple=x86_64-linux-gnu -mattr=+lvi-cfi -O2 -verify-machineinstrs -save-temp-labels -stop-after=unpack-mi-bundles %S/zeroize-lvi-return.ll -o %t.base.mir
+# RUN: llc -mtriple=x86_64-linux-gnu -mattr=+lvi-cfi -start-after=unpack-mi-bundles -filetype=obj -verify-machineinstrs %t.base.mir -o %t.base.o
+# RUN: grep -q '\$rax = frame-destroy MOV64ri32 0' %t.base.mir
+# RUN: sed 's/\$rax = frame-destroy MOV64ri32 0/$rax = frame-destroy MOV64ri32 1/' %t.base.mir > %t.nonzero.mir
+# RUN: not llc -mtriple=x86_64-linux-gnu -mattr=+lvi-cfi -start-after=unpack-mi-bundles -filetype=obj -verify-machineinstrs=0 %t.nonzero.mir -o /dev/null 2>&1 | FileCheck %s
+# The stack and RSP checks also cover the instructions between the add and the
+# zero move, and the move must follow the add.
+# RUN: sed '/^    \$rax = frame-destroy MOV64ri32 0/{h;s/.*/    MOV64mr $rsp, 1, $noreg, 0, $noreg, $rax/;p;g;}' %t.base.mir > %t.gapslot.mir
+# RUN: not llc -mtriple=x86_64-linux-gnu -mattr=+lvi-cfi -start-after=unpack-mi-bundles -filetype=obj -verify-machineinstrs=0 %t.gapslot.mir -o /dev/null 2>&1 | FileCheck %s
+# RUN: sed '/^    \$rax = frame-destroy MOV64ri32 0/{h;s/.*/    $rsp = LEA64r $rsp, 1, $noreg, 8, $noreg/;p;g;}' %t.base.mir > %t.gapsp.mir
+# RUN: not llc -mtriple=x86_64-linux-gnu -mattr=+lvi-cfi -start-after=unpack-mi-bundles -filetype=obj -verify-machineinstrs=0 %t.gapsp.mir -o /dev/null 2>&1 | FileCheck %s
+# RUN: sed '/^    \$rax = frame-destroy ADD64ri8/d' %t.base.mir > %t.noadd.mir
+# RUN: not llc -mtriple=x86_64-linux-gnu -mattr=+lvi-cfi -start-after=unpack-mi-bundles -filetype=obj -verify-machineinstrs=0 %t.noadd.mir -o /dev/null 2>&1 | FileCheck %s
 # CHECK: cannot verify the protected X86 LVI return transfer

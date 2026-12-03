@@ -36,6 +36,8 @@ SYMBOL(ces_probe):
   movdqa %xmm0, %xmm\R
 .endr
   callq *%rbx
+.globl SYMBOL(ces_probe_return_site)
+SYMBOL(ces_probe_return_site):
   // Capture state before any compiler-generated caller code executes.
   movq %rax, 0(%r12)
   movq %rcx, 8(%r12)
@@ -70,17 +72,13 @@ SYMBOL(ces_probe):
 .size SYMBOL(ces_probe), .-SYMBOL(ces_probe)
 #endif
 
-// A positive control for the probe itself, independent of the compiler feature.
-.p2align 4
-.globl SYMBOL(ces_zero_fixture)
-#ifndef __APPLE__
-.type SYMBOL(ces_zero_fixture), @function
-#endif
-SYMBOL(ces_zero_fixture):
+// Positive controls for the probe itself, independent of the compiler feature.
+.macro ZERO_COVERED_STATE
   leaq -64(%rsp), %rax
   movq %rax, SYMBOL(ces_buffer_address)(%rip)
 .irp N,0,8,16,24,32,40,48,56
-  movq $0, \N(%rax)
+  // The Darwin assembler reads $0 in a macro body as a macro argument.
+  movq $(0), \N(%rax)
 .endr
 .irp R,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
   pxor %xmm\R, %xmm\R
@@ -95,8 +93,33 @@ SYMBOL(ces_zero_fixture):
   xorl %r11d, %r11d
   xorl %eax, %eax
   sahf
+.endm
+
+.p2align 4
+.globl SYMBOL(ces_zero_fixture)
+#ifndef __APPLE__
+.type SYMBOL(ces_zero_fixture), @function
+#endif
+SYMBOL(ces_zero_fixture):
+  ZERO_COVERED_STATE
   retq
 #ifndef __APPLE__
 .size SYMBOL(ces_zero_fixture), .-SYMBOL(ces_zero_fixture)
+#endif
+
+// The same state behind an LVI-hardened return, which leaves the return
+// address in the register it jumps through.
+.p2align 4
+.globl SYMBOL(ces_zero_lvi_fixture)
+#ifndef __APPLE__
+.type SYMBOL(ces_zero_lvi_fixture), @function
+#endif
+SYMBOL(ces_zero_lvi_fixture):
+  ZERO_COVERED_STATE
+  popq %rax
+  lfence
+  jmpq *%rax
+#ifndef __APPLE__
+.size SYMBOL(ces_zero_lvi_fixture), .-SYMBOL(ces_zero_lvi_fixture)
 .section .note.GNU-stack,"",@progbits
 #endif

@@ -1,8 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 #include "probe.h"
 #include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+
+#ifndef CES_LVI_RETURN
+#define CES_LVI_RETURN 0
+#endif
 
 const volatile unsigned char *ces_buffer_address;
 
@@ -26,11 +31,25 @@ static int preserved(const struct ces_snapshot *snapshot) {
          snapshot->preserved[2] == 3;
 }
 
-static int cleared(const struct ces_snapshot *snapshot) {
+// An LVI-hardened return pops the return address into one caller-saved
+// register and jumps through it. That register holds the public return address
+// afterwards; an ordinary return leaves all nine registers zero.
+static int gprs_cleared(const struct ces_snapshot *snapshot, int lvi_return) {
+  const unsigned long long return_site = (uintptr_t)ces_probe_return_site;
+  unsigned holders = 0;
+  for (size_t i = 0; i < sizeof(snapshot->gpr) / sizeof(snapshot->gpr[0]);
+       ++i) {
+    if (snapshot->gpr[i] == return_site)
+      ++holders;
+    else if (snapshot->gpr[i] != 0)
+      return 0;
+  }
+  return holders == (lvi_return ? 1u : 0u);
+}
+
+static int cleared(const struct ces_snapshot *snapshot, int lvi_return) {
   const unsigned long long arithmetic_flags = 0x8d5;
-  return preserved(snapshot) &&
-         bytes_equal((const unsigned char *)snapshot->gpr,
-                     sizeof(snapshot->gpr), 0) &&
+  return preserved(snapshot) && gprs_cleared(snapshot, lvi_return) &&
          bytes_equal((const unsigned char *)snapshot->xmm,
                      sizeof(snapshot->xmm), 0) &&
          bytes_equal(snapshot->buffer, sizeof(snapshot->buffer), 0) &&
@@ -40,10 +59,17 @@ static int cleared(const struct ces_snapshot *snapshot) {
 static int self_test(void) {
   struct ces_snapshot clean;
   struct ces_snapshot dirty;
+  struct ces_snapshot hardened;
   ces_probe(ces_zero_fixture, &clean);
+  ces_probe(ces_zero_lvi_fixture, &hardened);
   ces_probe(ces_unprotected, &dirty);
-  if (!cleared(&clean)) {
+  if (!cleared(&clean, 0) || !cleared(&hardened, 1)) {
     fputs("positive probe control failed\n", stderr);
+    return 1;
+  }
+  if (cleared(&clean, 1) || cleared(&hardened, 0)) {
+    fputs("probe did not tell an ordinary return from a hardened one\n",
+          stderr);
     return 1;
   }
   if (!preserved(&dirty) ||
@@ -52,7 +78,7 @@ static int self_test(void) {
     fputs("unprotected residue was not observed\n", stderr);
     return 1;
   }
-  if (cleared(&dirty)) {
+  if (cleared(&dirty, 0) || cleared(&dirty, 1)) {
     fputs("probe accepted the unprotected negative control\n", stderr);
     return 1;
   }
@@ -70,12 +96,15 @@ int main(int argc, char **argv) {
   if (self_test())
     return 1;
   ces_probe(ces_protected, &snapshot);
-  if (!cleared(&snapshot)) {
+  if (!cleared(&snapshot, CES_LVI_RETURN)) {
     fputs("protected exit retained covered state or changed a saved register\n",
           stderr);
     return 1;
   }
-  puts("PASS: protected GPR, XMM, flags and 64-byte source buffer");
+  puts(CES_LVI_RETURN
+           ? "PASS: protected GPR, XMM, flags and 64-byte source buffer behind "
+             "an LVI-hardened return"
+           : "PASS: protected GPR, XMM, flags and 64-byte source buffer");
   return 0;
 #else
   fputs("use --self-test for a probe-only build\n", stderr);
