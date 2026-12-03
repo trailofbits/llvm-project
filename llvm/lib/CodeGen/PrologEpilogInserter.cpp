@@ -346,9 +346,6 @@ static void stashEntryDbgValues(MachineBasicBlock &MBB,
       MI->removeFromParent();
 }
 
-static ZeroCallUsedRegs::ZeroCallUsedRegsKind
-getZeroCallUsedRegsKind(const Function &F);
-
 /// Keep the false path intact, including explicit branches or further
 /// conditional returns. Branch around the new epilogue before it can change
 /// either the predicate or an operand of the continuation.
@@ -419,7 +416,7 @@ static void separateClearingReturns(MachineFunction &MF) {
   const Function &F = MF.getFunction();
   if (F.hasFnAttribute(Attribute::Naked) ||
       (!F.hasZeroizeStack() && !F.hasFnAttribute("zeroize-flags") &&
-       getZeroCallUsedRegsKind(F) ==
+       TargetFrameLowering::getZeroCallUsedRegsKind(F) ==
            ZeroCallUsedRegs::ZeroCallUsedRegsKind::Skip))
     return;
   const auto &TFI = *MF.getSubtarget().getFrameLowering();
@@ -1457,30 +1454,6 @@ void PEIImpl::insertPrologEpilogCode(MachineFunction &MF) {
       TFI.adjustForHiPEPrologue(MF, *SaveBlock);
 }
 
-/// The clearing "zero-call-used-regs" asks for. No attribute means Skip.
-static ZeroCallUsedRegs::ZeroCallUsedRegsKind
-getZeroCallUsedRegsKind(const Function &F) {
-  using namespace ZeroCallUsedRegs;
-
-  if (!F.hasFnAttribute("zero-call-used-regs"))
-    return ZeroCallUsedRegsKind::Skip;
-
-  return StringSwitch<ZeroCallUsedRegsKind>(
-             F.getFnAttribute("zero-call-used-regs").getValueAsString())
-      .Case("skip", ZeroCallUsedRegsKind::Skip)
-      .Case("used-gpr-arg", ZeroCallUsedRegsKind::UsedGPRArg)
-      .Case("used-gpr", ZeroCallUsedRegsKind::UsedGPR)
-      .Case("used-arg", ZeroCallUsedRegsKind::UsedArg)
-      .Case("used", ZeroCallUsedRegsKind::Used)
-      .Case("all-gpr-arg", ZeroCallUsedRegsKind::AllGPRArg)
-      .Case("all-gpr", ZeroCallUsedRegsKind::AllGPR)
-      .Case("all-arg", ZeroCallUsedRegsKind::AllArg)
-      .Case("all", ZeroCallUsedRegsKind::All)
-      // An unrecognized mode means the widest one, as LangRef fixes for an
-      // unrecognized "zeroize-stack" mode: it must not clear less than asked.
-      .Default(ZeroCallUsedRegsKind::All);
-}
-
 /// The name of the callee of \p MI, for a call to a known symbol, or the empty
 /// string for an indirect call.
 static StringRef getCalleeName(const MachineInstr &MI) {
@@ -1884,7 +1857,8 @@ PEIImpl::planClearRegisters(MachineFunction &MF,
 
   using namespace ZeroCallUsedRegs;
 
-  ZeroCallUsedRegsKind ZeroRegsKind = getZeroCallUsedRegsKind(F);
+  ZeroCallUsedRegsKind ZeroRegsKind =
+      TargetFrameLowering::getZeroCallUsedRegsKind(F);
   if (ZeroRegsKind == ZeroCallUsedRegsKind::Skip)
     return ClearingDisposition::NotRequested;
 
@@ -2026,7 +2000,7 @@ void PEIImpl::diagnoseIgnoredZeroizeRequestsOnNakedFunction(
   // "skip" asks for no clearing, so nothing is ignored. It must stay silent:
   // the attribute is often set to "skip" wholesale, which would otherwise make
   // naked functions unwritable in a translation unit that opts out.
-  if (getZeroCallUsedRegsKind(F) != ZeroCallUsedRegsKind::Skip)
+  if (TargetFrameLowering::getZeroCallUsedRegsKind(F) != ZeroCallUsedRegsKind::Skip)
     F.getContext().diagnose(DiagnosticInfoUnsupported{
         F,
         "\"zero-call-used-regs\" ignored on a \"naked\" function: no epilogue "

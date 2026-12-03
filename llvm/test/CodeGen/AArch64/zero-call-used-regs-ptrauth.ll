@@ -6,7 +6,8 @@
 declare void @callee()
 
 ; Retaining the X16 and X17 clears must not make both registers unavailable to
-; the return-address authentication check at the tail call.
+; the return-address authentication check at the tail call. The check writes
+; zero again to the register it used.
 define void @tail_direct() #0 {
 ; CHECK-LABEL: tail_direct:
 ; CHECK-DAG: mov x16, #0
@@ -14,7 +15,9 @@ define void @tail_direct() #0 {
 ; CHECK: eor x16, x30, x30, lsl #1
 ; CHECK-NEXT: tbz x16, #62,
 ; CHECK-NEXT: brk #0xc471
-; CHECK: b {{_?}}callee
+; CHECK-NEXT: auth_success_{{[0-9]+}}:
+; CHECK-NEXT: mov x16, xzr
+; CHECK-NEXT: b {{_?}}callee
 ; PEI-LABEL: name: tail_direct
 ; PEI: hasFakeUses: true
 ; PEI: FAKE_USE {{.*}}implicit $x16, implicit $x17
@@ -39,7 +42,9 @@ define void @tail_indirect(ptr %target) #0 "branch-target-enforcement" {
 ; CHECK: eor x17, x30, x30, lsl #1
 ; CHECK-NEXT: tbz x17, #62,
 ; CHECK-NEXT: brk #0xc471
-; CHECK: br x16
+; CHECK-NEXT: auth_success_{{[0-9]+}}:
+; CHECK-NEXT: mov x17, xzr
+; CHECK-NEXT: br x16
 ; PEI-LABEL: name: tail_indirect
 ; PEI: hasFakeUses: true
 ; PEI: FAKE_USE {{.*}}implicit $x17

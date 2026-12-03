@@ -16,6 +16,7 @@
 #include "llvm/ADT/BitVector.h"
 #include "llvm/CodeGen/MachineBasicBlock.h"
 #include "llvm/CodeGen/MachineOptimizationRemarkEmitter.h"
+#include "llvm/Support/CodeGen.h"
 #include "llvm/Support/Compiler.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/TypeSize.h"
@@ -250,6 +251,11 @@ public:
                                             MCRegister Reg) const {
     return false;
   }
+
+  /// The clearing "zero-call-used-regs" asks for. No attribute means Skip and
+  /// an unrecognized value means All.
+  static ZeroCallUsedRegs::ZeroCallUsedRegsKind
+  getZeroCallUsedRegsKind(const Function &F);
 
   /// Keep clearing uses in a FAKE_USE before the exit so late exit rewrites
   /// can reuse scratch registers without discarding genuine return operands.

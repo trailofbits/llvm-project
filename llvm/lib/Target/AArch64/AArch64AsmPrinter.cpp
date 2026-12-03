@@ -799,6 +799,13 @@ void AArch64AsmPrinter::LowerKCFI_CHECK(const MachineInstr &MI) {
   unsigned ESR = 0x8000 | ((TypeIndex & 31) << 5) | (AddrIndex & 31);
   EmitToStreamer(*OutStreamer, MCInstBuilder(AArch64::BRK).addImm(ESR));
   OutStreamer->emitLabel(Pass);
+
+  // Register clearing ran before this check. The callee of a tail call must
+  // not receive the hashes in registers that the clearing mode selects.
+  if (std::next(MI.getIterator())->isReturn())
+    for (unsigned Reg : ScratchRegs)
+      if (clearsAArch64ExitScratch(*MF, getXRegFromWReg(Reg)))
+        emitMovXReg(getXRegFromWReg(Reg), AArch64::XZR);
 }
 
 void AArch64AsmPrinter::LowerHWASAN_CHECK_MEMACCESS(const MachineInstr &MI) {
@@ -2399,6 +2406,13 @@ void AArch64AsmPrinter::emitPtrauthTailCallHardening(const MachineInstr *TC) {
       AArch64FI->shouldSignWithBKey() ? AArch64PACKey::IB : AArch64PACKey::IA;
   emitPtrauthCheckAuthenticatedValue(AArch64::LR, ScratchReg, Key,
                                      LRCheckMethod);
+  // Register clearing ran before this check. The callee must not receive the
+  // check value in a register that the clearing mode selects. An authenticated
+  // tail call clears both scratch registers itself.
+  unsigned Opc = TC->getOpcode();
+  if (Opc != AArch64::AUTH_TCRETURN && Opc != AArch64::AUTH_TCRETURN_BTI &&
+      clearsAArch64ExitScratch(*MF, ScratchReg))
+    emitMovXReg(ScratchReg, AArch64::XZR);
 }
 
 bool AArch64AsmPrinter::emitDeactivationSymbolRelocation(Value *DS) {
@@ -3689,6 +3703,12 @@ void AArch64AsmPrinter::emitInstruction(const MachineInstr *MI) {
         AddrDisc == AArch64::X16 || AddrDisc == AArch64::X17;
     Register DiscReg = emitPtrauthDiscriminator(Disc, AddrDisc, ScratchReg,
                                                 AddrDiscIsImplicitDef);
+    // This pseudo defines X16 and X17, so register clearing left them to this
+    // sequence. Only an operand of the branch may stay non-zero.
+    for (Register Reg : {AArch64::X16, AArch64::X17})
+      if (Reg != DiscReg && !MI->readsRegister(Reg, STI->getRegisterInfo()) &&
+          clearsAArch64ExitScratch(*MF, Reg))
+        emitMovXReg(Reg, AArch64::XZR);
     emitBLRA(/*IsCall*/ false, Key, Callee, DiscReg);
     return;
   }
