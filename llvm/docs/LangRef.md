@@ -2679,12 +2679,12 @@ fn -> other_fn -> other_fn ; fn is norecurse
     conditional return into a Thumb IT block is diagnosed when PEI would
     need to split it.
 
-    A target that supports register clearing selects from the registers that
-    the function's own target features make allocatable. It clears each
-    selected register across its full width or diagnoses the request; it does
-    not drop a register silently. State outside that selection, such as wider
-    state written by a callee built with other features, is not cleared, and
-    each target lists it below.
+    Register clearing selects from the registers the function's own target
+    features make allocatable and any additional registers or register
+    fragments the target makes eligible. It clears all bits of each selected
+    register or fragment, or diagnoses the request. The guarantee covers only
+    the selected state. For example, a callee built with wider target features
+    may write state outside that coverage.
 
     Targets must preserve live register units when widening a clear. On x86-64,
     a live `AL` return can coexist with clearing `AH` and the remaining upper
