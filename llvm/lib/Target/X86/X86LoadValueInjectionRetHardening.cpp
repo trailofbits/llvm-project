@@ -106,12 +106,15 @@ static bool hasPublicReturnTransfer(const MachineBasicBlock &MBB,
   for (const MachineOperand &MO : Jump->implicit_operands())
     if (MO.isReg() && MO.isUse() && TRI.regsOverlap(Scratch, MO.getReg()))
       return false;
-  // PEI retains a 32-bit XOR (which clears the full 64-bit register) or a
-  // full-width write at this boundary. Nothing may write between it and POP.
+  // PEI retains a 32-bit XOR, which clears the full 64-bit register. Flags
+  // clearing without SAHF may then add one to that register and restore it
+  // with a full-width zero move. Nothing may write the stack or move RSP from
+  // the XOR to the POP.
   MCRegister Low = TRI.getSubReg(Scratch, X86::sub_32bit);
   if (!Retention->readsRegister(Low, nullptr) &&
       !Retention->readsRegister(Scratch, nullptr))
     return false;
+  bool SawZeroMove = false, SawAdd = false;
   for (; It != Insns.end(); ++It) {
     // POP must still read the incoming return slot after the scratch clear.
     if (It->mayStore() || It->isCall() || It->isInlineAsm() ||
@@ -121,6 +124,22 @@ static bool hasPublicReturnTransfer(const MachineBasicBlock &MBB,
       continue;
     // A retained use is not a proof of a complete clear. Match the last
     // physical definition, including any overlapping subregister write.
+    if (!SawZeroMove && It->getOpcode() == X86::MOV64ri32) {
+      if (It->getOperand(0).getReg() != Scratch || !It->getOperand(1).isImm() ||
+          It->getOperand(1).getImm() != 0)
+        return false;
+      SawZeroMove = true;
+      continue;
+    }
+    if (SawZeroMove && !SawAdd) {
+      if (It->getOpcode() != X86::ADD64ri8 ||
+          It->getOperand(0).getReg() != Scratch ||
+          It->getOperand(1).getReg() != Scratch || !It->getOperand(2).isImm() ||
+          It->getOperand(2).getImm() != 1)
+        return false;
+      SawAdd = true;
+      continue;
+    }
     return It->getOpcode() == X86::XOR32rr &&
            It->getOperand(0).getReg() == Low &&
            It->getOperand(1).getReg() == Low &&
