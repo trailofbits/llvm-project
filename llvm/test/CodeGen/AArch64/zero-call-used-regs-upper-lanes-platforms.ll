@@ -16,9 +16,8 @@
 
 declare void @g(ptr)
 
-; The scheduler interleaves these with the other clears. The Windows unwinder
-; maps the epilogue to unwind codes that end at the return, so there the lane
-; clears sit in front of the epilogue, where the frame is intact.
+; On Windows the lane clears sit in front of the epilogue. The volatile
+; clears after the restore each have an unwind nop before the return.
 define i64 @all(i64 %x) "zero-call-used-regs"="all" {
 ; CHECK-LABEL: all:
 ; CHECK:        bl {{_?}}g
@@ -32,7 +31,11 @@ define i64 @all(i64 %x) "zero-call-used-regs"="all" {
 ; GEN:          mov v15.d[1], xzr
 ; WIN:          .seh_startepilogue
 ; WIN-NOT:      .d[1], xzr
-; GEN:          ret
+; WIN:          .seh_nop
+; WIN-NOT:      .d[1], xzr
+; WIN:          .seh_endepilogue
+; WIN-NEXT:     ret
+; ELF:          ret
 ; DARWIN:       mov.d v8[1], xzr
 ; DARWIN:       mov.d v9[1], xzr
 ; DARWIN:       mov.d v10[1], xzr
@@ -42,6 +45,18 @@ define i64 @all(i64 %x) "zero-call-used-regs"="all" {
 ; DARWIN:       mov.d v14[1], xzr
 ; DARWIN:       mov.d v15[1], xzr
 ; DARWIN:       ret
+; OBJ-LABEL:   <all>:
+; OBJ:          ldp x19, x30, [sp, #0x10]
+; OBJ-NEXT:     add sp, sp, #0x20
+; OBJ-COUNT-41: {{movi?}}
+; OBJ-NEXT:     ret
+; UNWIND:       Function: all
+; UNWIND:       EpiloguePacked: Yes
+; UNWIND:       Epilogue [
+; UNWIND-NEXT:    0xd602 {{.*}} ldp x19, lr, [sp, #16]
+; UNWIND-NEXT:    0x02 {{.*}} add sp, #32
+; UNWIND-COUNT-41: 0xe3 {{.*}} nop
+; UNWIND-NEXT:    0xe4 {{.*}} end
   %s = alloca i64
   call void @g(ptr %s)
   ret i64 %x
