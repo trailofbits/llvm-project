@@ -212,9 +212,13 @@ public:
   virtual void emitEpilogue(MachineFunction &MF,
                             MachineBasicBlock &MBB) const = 0;
 
-  /// Returns true if this target implements emitZeroCallUsedRegs. Defaults to
-  /// false: the emission does nothing by default, so a target that has not
-  /// implemented it would otherwise drop the request silently.
+  /// Returns true if this target implements emitZeroCallUsedRegs for the
+  /// request \p MF carries. That is a promise about every register class: the
+  /// emission clears each register it is given across its full width, or
+  /// diagnoses the one it cannot. A target with a register class it can neither
+  /// clear nor diagnose returns false for the modes that can select it.
+  /// Defaults to false: the emission does nothing by default, so a target that
+  /// has not implemented it would otherwise drop the request silently.
   virtual bool supportsZeroCallUsedRegs(const MachineFunction &MF) const {
     return false;
   }
