@@ -2679,6 +2679,13 @@ fn -> other_fn -> other_fn ; fn is norecurse
     conditional return into a Thumb IT block is diagnosed when PEI would
     need to split it.
 
+    A target that supports register clearing selects from the registers that
+    the function's own target features make allocatable. It clears each
+    selected register across its full width or diagnoses the request; it does
+    not drop a register silently. State outside that selection, such as wider
+    state written by a callee built with other features, is not cleared, and
+    each target lists it below.
+
     Targets must preserve live register units when widening a clear. On x86-64,
     a live `AL` return can coexist with clearing `AH` and the remaining upper
     bits of `RAX`.
@@ -2728,11 +2735,17 @@ fn -> other_fn -> other_fn ; fn is norecurse
     is outside this selection; this attribute alone does not promise to erase
     that state.
 
-    For X86, every selected register must be cleared across its full width or
-    diagnosed as unsupported. A write to an overlapping subregister is sufficient
-    only when the instruction also clears the remaining bits. On X86, a legacy
-    SSE `XMM` clear cannot satisfy an explicit `YMM` or `ZMM` request; such a
-    request is diagnosed if AVX is unavailable.
+    A write to an overlapping subregister is sufficient only when the
+    instruction also clears the remaining bits. On X86, a legacy SSE `XMM`
+    clear cannot satisfy an explicit `YMM` or `ZMM` request; such a request is
+    diagnosed if AVX is unavailable.
+
+    On ARM, `"all"` clears the caller-saved core registers. With
+    floating-point or vector registers it also clears D0 to D7, and D16 to D31
+    when the function's target features provide 32 double-precision registers.
+    With MVE it also clears VPR. D8 to D15 are callee-saved. Thumb-1 has no
+    instruction that clears a floating-point register, so on a Thumb-1 target
+    that has them only the `"-gpr"` modes are supported.
 
     On AArch64 with SVE, `"all"` selects the first-fault register (FFR), and
     `"used"` selects it when the function uses it. The clear writes FFR from a
