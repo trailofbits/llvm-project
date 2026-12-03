@@ -2744,6 +2744,12 @@ fn -> other_fn -> other_fn ; fn is norecurse
     exit that enters streaming mode itself, where the entry has zeroed FFR.
     Without SVE, FFR is not selected in any mode.
 
+    On AArch64, no mode selects the SME ZA array or ZT0. The function's SME
+    interface governs the lifetime of that state. A function with a private ZA
+    interface that creates ZA or ZT0 leaves ZA off on return. A function with
+    shared ZA can create ZT0 and return with ZA still active. The predicate
+    registers are selected only with SVE or SME.
+
 `"zeroize-flags"`
 :   This attribute requests zeroization of the target's non-allocatable
     condition state at every supported function exit, after stack and register
