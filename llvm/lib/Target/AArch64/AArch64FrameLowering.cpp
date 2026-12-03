@@ -1347,20 +1347,39 @@ void AArch64FrameLowering::emitZeroCallUsedRegs(
   // callee has already restored Dn. On a register-only resume the unwinder
   // can recover Dn from its stack slot and the physical Dn can be dead.
   Live.addLiveOuts(*ClearMBB);
+  // The Windows unwinder maps each epilogue instruction to an unwind code,
+  // ending at the return, so nothing may sit between the stack restore and
+  // the return. The lane clears go in front of the epilogue, where the frame
+  // is still intact. A register the epilogue reloads needs none: the load
+  // into Dn zeroes the lane.
+  MachineBasicBlock *LaneMBB = ClearMBB;
+  MachineBasicBlock::iterator LanePt = MBBI;
+  for (MachineInstr &MI : reverse(MBB))
+    if (MI.getOpcode() == AArch64::SEH_EpilogStart) {
+      LaneMBB = &MBB;
+      LanePt = MI.getIterator();
+      break;
+    }
+  const bool BeforeEpilogue = LaneMBB != ClearMBB || LanePt != MBBI;
   for (unsigned Q = AArch64::Q8; Q <= AArch64::Q15; ++Q) {
     if (!RegsToZero.test(TRI.getSubReg(Q, AArch64::dsub_hi)))
       continue;
+    MCRegister D = TRI.getSubReg(Q, AArch64::dsub);
+    if (BeforeEpilogue &&
+        any_of(make_range(LanePt, LaneMBB->end()), [&](const MachineInstr &MI) {
+          return MI.modifiesRegister(D, &TRI);
+        }))
+      continue;
     MachineInstrBuilder MIB;
     if (STI.isNeonAvailable())
-      MIB = BuildMI(*ClearMBB, MBBI, DL, TII.get(AArch64::INSvi64gpr), Q)
+      MIB = BuildMI(*LaneMBB, LanePt, DL, TII.get(AArch64::INSvi64gpr), Q)
                 .addReg(Q, RegState::Undef)
                 .addImm(1)
                 .addReg(AArch64::XZR);
     else
-      MIB = BuildMI(*ClearMBB, MBBI, DL, TII.get(AArch64::FMOVXDHighr), Q)
+      MIB = BuildMI(*LaneMBB, LanePt, DL, TII.get(AArch64::FMOVXDHighr), Q)
                 .addReg(AArch64::XZR)
                 .addImm(1);
-    MCRegister D = TRI.getSubReg(Q, AArch64::dsub);
     MIB.addReg(D, RegState::Implicit | getUndefRegState(Live.available(D)));
   }
 

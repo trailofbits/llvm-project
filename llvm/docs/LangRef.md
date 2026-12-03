@@ -2692,11 +2692,14 @@ fn -> other_fn -> other_fn ; fn is norecurse
     - AVX-512F: the full width of eligible vector registers 0 to 31 and the
       eligible mask registers.
 
-    In 32-bit mode, only vector registers 0 to 7 are encodable. Under the
-    Windows x64 calling convention, the current implementation excludes
-    XMM6 to XMM15 and their wider aliases. AMX tile registers are never
-    selected. A callee built with wider features can leave data in state that
-    is outside the caller's clearing coverage without a diagnostic.
+    In 32-bit mode, only vector registers 0 to 7 are encodable. A calling
+    convention that preserves an `XMM` register, as Windows x64 does for XMM6
+    to XMM15, leaves the bits above it call-used. With AVX, `"all"` clears
+    those bits and keeps the preserved 128, except in a register whose wider
+    form the exit passes on; other modes leave them. AMX tile
+    registers are never selected. A callee built with wider features can leave
+    data in state that is outside the caller's clearing coverage without a
+    diagnostic.
 
     Emitted clears remain live through late machine optimizations. Return
     hardening may subsequently reuse a cleared register for the return address
@@ -2709,7 +2712,7 @@ fn -> other_fn -> other_fn ; fn is norecurse
     and original interface before inserting register clears. Immediately before
     emission it checks that the required bits are zero on every incoming path. This covers
     64-bit GPRs, full 128-bit SIMD/FP registers where FP is enabled, and the
-    eligible upper 64 bits of V8–V15 under the base C calling convention.
+    eligible upper 64 bits of V8–V15 under the C and fast calling conventions.
     Scalar FP targets without Advanced SIMD are included. At a cleanup transfer
     the check precedes any unwinder call and excludes the X0
     exception argument. The local cleanup-carrier protocol also excludes X1,
