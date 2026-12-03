@@ -583,7 +583,7 @@ def reject_oversized(args: argparse.Namespace) -> None:
             expected=1,
         )
         require(
-            "ARM cleanup clearing requires the supported SP-based frame recipe" in text,
+            "ARM cleanup clearing requires the supported fixed frame recipe" in text,
             "Missing oversized-frame diagnostic",
         )
         execute(
