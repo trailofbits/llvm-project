@@ -4379,8 +4379,8 @@ static unsigned GetScratchRegister(bool Is64Bit, bool IsLP64,
       CallingConvention == CallingConv::Fast ||
       CallingConvention == CallingConv::Tail) {
     if (IsNested)
-      report_fatal_error("Segmented stacks does not support fastcall with "
-                         "nested function.");
+      reportFatalUsageError("Segmented stacks does not support fastcall with "
+                            "nested function.");
     return Primary ? X86::EAX : X86::ECX;
   }
   if (IsNested)
@@ -4408,11 +4408,11 @@ void X86FrameLowering::adjustForSegmentedStacks(
          "Scratch register is live-in");
 
   if (MF.getFunction().isVarArg())
-    report_fatal_error("Segmented stacks do not support vararg functions.");
+    reportFatalUsageError("Segmented stacks do not support vararg functions.");
   if (!STI.isTargetLinux() && !STI.isTargetDarwin() && !STI.isTargetWin32() &&
       !STI.isTargetWin64() && !STI.isTargetFreeBSD() &&
       !STI.isTargetDragonFly())
-    report_fatal_error("Segmented stacks not supported on this platform.");
+    reportFatalUsageError("Segmented stacks not supported on this platform.");
 
   // Eventually StackSize will be calculated by a link-time pass; which will
   // also decide whether checking code needs to be injected into this particular
@@ -4467,7 +4467,7 @@ void X86FrameLowering::adjustForSegmentedStacks(
       TlsReg = X86::FS;
       TlsOffset = 0x20; // use tls_tcb.tcb_segstack
     } else {
-      report_fatal_error("Segmented stacks not supported on this platform.");
+      reportFatalUsageError("Segmented stacks not supported on this platform.");
     }
 
     if (CompareStackPointer)
@@ -4502,9 +4502,9 @@ void X86FrameLowering::adjustForSegmentedStacks(
       TlsReg = X86::FS;
       TlsOffset = 0x10; // use tls_tcb.tcb_segstack
     } else if (STI.isTargetFreeBSD()) {
-      report_fatal_error("Segmented stacks not supported on FreeBSD i386.");
+      reportFatalUsageError("Segmented stacks not supported on FreeBSD i386.");
     } else {
-      report_fatal_error("Segmented stacks not supported on this platform.");
+      reportFatalUsageError("Segmented stacks not supported on this platform.");
     }
 
     if (CompareStackPointer)

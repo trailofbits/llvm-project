@@ -26504,8 +26504,9 @@ X86TargetLowering::LowerDYNAMIC_STACKALLOC(SDValue Op,
       const Function &F = MF.getFunction();
       for (const auto &A : F.args()) {
         if (A.hasNestAttr())
-          report_fatal_error("Cannot use segmented stacks with functions that "
-                             "have nested arguments.");
+          reportFatalUsageError(
+              "Cannot use segmented stacks with functions that "
+              "have nested arguments.");
       }
     }
 
