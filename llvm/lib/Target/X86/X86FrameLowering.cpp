@@ -19,6 +19,7 @@
 #include "X86Subtarget.h"
 #include "X86ZeroizeLVIReturn.h"
 #include "X86TargetMachine.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/Statistic.h"
 #include "llvm/CodeGen/CFIInstBuilder.h"
 #include "llvm/CodeGen/LivePhysRegs.h"
@@ -31,6 +32,7 @@
 #include "llvm/CodeGen/RegisterScavenging.h"
 #include "llvm/CodeGen/StackZeroization.h"
 #include "llvm/CodeGen/WinEHFuncInfo.h"
+#include "llvm/IR/CFG.h"
 #include "llvm/IR/DataLayout.h"
 #include "llvm/IR/DiagnosticInfo.h"
 #include "llvm/IR/EHPersonalities.h"
@@ -1024,8 +1026,14 @@ static ZeroizeEHExits getZeroizeEHExits(const MachineFunction &MF) {
       return ZeroizeEHExits::Unsupported;
     if (!MBB.succ_empty())
       continue;
-    if (Exit == End.end())
+    if (Exit == End.end()) {
+      // The normal successor of a noreturn invoke can be an empty machine
+      // block. Its IR unreachable terminator rules out a normal exit.
+      const BasicBlock *BB = MBB.getBasicBlock();
+      if (MBB.empty() && BB && isa<UnreachableInst>(BB->getTerminator()))
+        continue;
       return ZeroizeEHExits::Unsupported;
+    }
     if (isZeroizeReturn(*Exit))
       continue;
     // A noexcept catch may terminate if ending the catch throws. There is no
@@ -1037,6 +1045,32 @@ static ZeroizeEHExits getZeroizeEHExits(const MachineFunction &MF) {
     Exits = ZeroizeEHExits::ExplicitResume;
   }
   return Exits;
+}
+
+static bool canResumeFromCatchWithoutCleanup(const BasicBlock &Pad) {
+  SmallVector<const BasicBlock *, 8> WorkList{&Pad};
+  SmallPtrSet<const BasicBlock *, 8> Visited;
+  while (!WorkList.empty()) {
+    const BasicBlock *BB = WorkList.pop_back_val();
+    if (!Visited.insert(BB).second)
+      continue;
+    for (const Instruction &I : *BB) {
+      if (isa<ResumeInst>(I))
+        return true;
+      const auto *Call = dyn_cast<CallBase>(&I);
+      const Function *Callee = Call ? Call->getCalledFunction() : nullptr;
+      if (Callee && Callee->getName() == "_Unwind_Resume")
+        return true;
+    }
+
+    // A throwing call in the catch can start a distinct cleanup. Only
+    // ordinary edges can continue handling the original exception here.
+    if (const auto *Invoke = dyn_cast<InvokeInst>(BB->getTerminator()))
+      WorkList.push_back(Invoke->getNormalDest());
+    else
+      llvm::append_range(WorkList, successors(BB));
+  }
+  return false;
 }
 
 static bool hasSupportedZeroizeExits(const MachineFunction &MF) {
@@ -1073,14 +1107,21 @@ static bool hasSupportedZeroizeExits(const MachineFunction &MF) {
     if (!BB.isEHPad())
       continue;
     const LandingPadInst *LP = BB.getLandingPadInst();
-    if (!LP || !LP->isCleanup())
+    if (!LP)
       return false;
     // A cleanup can catch a matching type and resume a different exception.
     // Exception filters use a separate handler protocol.
     for (unsigned I = 0, E = LP->getNumClauses(); I != E; ++I)
       if (LP->isFilter(I))
         return false;
-    HasCleanup = true;
+    if (LP->isCleanup()) {
+      HasCleanup = true;
+      continue;
+    }
+    unsigned Clauses = LP->getNumClauses();
+    if (!Clauses || !LP->getClause(Clauses - 1)->isNullValue() ||
+        canResumeFromCatchWithoutCleanup(BB))
+      return false;
   }
   return HasCleanup;
 }
