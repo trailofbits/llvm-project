@@ -11,6 +11,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "llvm/ADT/BitVector.h"
+#include "llvm/ADT/StringSwitch.h"
 #include "llvm/CodeGen/MachineFrameInfo.h"
 #include "llvm/CodeGen/MachineFunction.h"
 #include "llvm/CodeGen/MachineRegisterInfo.h"
@@ -28,6 +29,29 @@
 using namespace llvm;
 
 TargetFrameLowering::~TargetFrameLowering() = default;
+
+ZeroCallUsedRegs::ZeroCallUsedRegsKind
+llvm::getZeroCallUsedRegsKind(const Function &F) {
+  using namespace ZeroCallUsedRegs;
+
+  if (!F.hasFnAttribute("zero-call-used-regs"))
+    return ZeroCallUsedRegsKind::Skip;
+
+  return StringSwitch<ZeroCallUsedRegsKind>(
+             F.getFnAttribute("zero-call-used-regs").getValueAsString())
+      .Case("skip", ZeroCallUsedRegsKind::Skip)
+      .Case("used-gpr-arg", ZeroCallUsedRegsKind::UsedGPRArg)
+      .Case("used-gpr", ZeroCallUsedRegsKind::UsedGPR)
+      .Case("used-arg", ZeroCallUsedRegsKind::UsedArg)
+      .Case("used", ZeroCallUsedRegsKind::Used)
+      .Case("all-gpr-arg", ZeroCallUsedRegsKind::AllGPRArg)
+      .Case("all-gpr", ZeroCallUsedRegsKind::AllGPR)
+      .Case("all-arg", ZeroCallUsedRegsKind::AllArg)
+      .Case("all", ZeroCallUsedRegsKind::All)
+      // An unrecognized mode means the widest one, as LangRef fixes for an
+      // unrecognized "zeroize-stack" mode: it must not clear less than asked.
+      .Default(ZeroCallUsedRegsKind::All);
+}
 
 bool TargetFrameLowering::enableCalleeSaveSkip(const MachineFunction &MF) const {
   assert(MF.getFunction().hasFnAttribute(Attribute::NoReturn) &&

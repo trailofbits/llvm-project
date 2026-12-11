@@ -834,6 +834,20 @@ void X86FrameLowering::emitZeroCallUsedRegs(BitVector RegsToZero,
   bool WantX87 = false;
   SmallVector<MCRegister, 8> NoInstruction;
   SmallVector<MCRegister, 8> NoSequence;
+  // Keep the Windows unwind epilogue contiguous through its return. Emit at
+  // the usual position so PEI retains every cleared register, then move the
+  // clears before the epilogue once PEI has recorded their definitions.
+  auto SEHStart = MBBI;
+  if (MBBI != MBB.begin() &&
+      std::prev(MBBI)->getOpcode() == X86::SEH_EndEpilogue) {
+    for (MachineInstr &MI : reverse(make_range(MBB.begin(), MBBI)))
+      if (MI.getOpcode() == X86::SEH_BeginEpilogue) {
+        SEHStart = MI.getIterator();
+        break;
+      }
+  }
+  auto BeforeClears = SEHStart == MBBI ? MBBI : std::prev(MBBI);
+
   if (!collectZeroCallUsedGPRs(MBB, MBBI, RegsToZero, GPRsToZero,
                                ByteRegsToZero))
     return;
@@ -861,6 +875,29 @@ void X86FrameLowering::emitZeroCallUsedRegs(BitVector RegsToZero,
     }
   }
 
+  if (SEHStart != MBBI) {
+    // A clear cannot move across an epilogue that uses its value or writes
+    // the register again, for example to materialize a large stack adjustment.
+    LiveRegUnits EpilogueRegs(*TRI);
+    for (const MachineInstr &MI : make_range(SEHStart, MBBI))
+      if (!MI.isDebugInstr())
+        EpilogueRegs.accumulate(MI);
+    BitVector Clobbers = GPRsToZero;
+    Clobbers |= LanesToZero;
+    Clobbers |= MasksToZero;
+    for (auto [Reg, PreserveLowByte] : ByteRegsToZero)
+      Clobbers.set(PreserveLowByte ? getX86SubSuperRegister(Reg, 32) : Reg);
+    SmallVector<MCRegister, 2> Conflicts;
+    for (MCRegister Reg : Clobbers.set_bits())
+      if (!EpilogueRegs.available(Reg))
+        Conflicts.push_back(Reg);
+    if (!Conflicts.empty()) {
+      reportUncleared(MF, *TRI, Conflicts,
+                      "the Windows epilogue uses or defines");
+      return;
+    }
+  }
+
   if (WantX87)
     emitZeroCallUsedX87(MBB, MBBI, DL);
 
@@ -882,6 +919,46 @@ void X86FrameLowering::emitZeroCallUsedRegs(BitVector RegsToZero,
     TII.buildClearRegister(Reg, MBB, MBBI, DL);
   for (MCRegister Reg : MasksToZero.set_bits())
     TII.buildClearRegister(Reg, MBB, MBBI, DL);
+
+  // A convention that preserves an XMM register, as Win64 does for XMM6-15,
+  // leaves the bits above it call-used. A callee can fill them without the
+  // function ever naming the register, so "all" clears them at every exit. A
+  // VEX move of the register to itself keeps the low 128 bits and zeroes the
+  // rest. An exit that reads the wider register needs those bits.
+  auto IsWiderRegNeeded = [&](MCRegister XMM) {
+    for (const MachineInstr &MI : make_range(MBBI, MBB.end())) {
+      if (MI.isDebugInstr())
+        continue;
+      for (const MachineOperand &MO : MI.operands())
+        if (MO.isReg() && MO.getReg() && !(MO.isUse() && MO.isUndef()) &&
+            TRI->isSuperRegister(XMM, MO.getReg()))
+          return true;
+    }
+    return false;
+  };
+  if (STI.hasAVX() && getZeroCallUsedRegsKind(MF.getFunction()) ==
+                          ZeroCallUsedRegs::ZeroCallUsedRegsKind::All) {
+    // An exit with no epilogue, such as an unwind resume, does not reload a
+    // register the function saved, and the register can be dead there.
+    LiveRegUnits Live(*TRI);
+    Live.addLiveOuts(MBB);
+    for (const MachineInstr &MI : reverse(make_range(SEHStart, MBB.end())))
+      if (!MI.isDebugInstr())
+        Live.stepBackward(MI);
+    const auto *WideRC =
+        STI.hasAVX512() ? &X86::VR512RegClass : &X86::VR256RegClass;
+    for (const MCPhysReg *CS = MF.getRegInfo().getCalleeSavedRegs(); *CS; ++CS)
+      if (X86::VR128RegClass.contains(*CS) && !IsWiderRegNeeded(*CS)) {
+        MCRegister Wide = TRI->getMatchingSuperReg(*CS, X86::sub_xmm, WideRC);
+        BuildMI(MBB, MBBI, DL, TII.get(X86::VMOVAPSrr), *CS)
+            .addReg(*CS, getUndefRegState(Live.available(*CS)))
+            .addReg(Wide, RegState::ImplicitDefine);
+      }
+  }
+
+  if (SEHStart != MBBI)
+    for (MachineInstr &MI : make_range(std::next(BeforeClears), MBBI))
+      MI.setFlag(MachineInstr::FrameDestroy);
 
   reportUncleared(MF, *TRI, NoInstruction,
                   "this subtarget has no instruction to clear");
@@ -5418,6 +5495,25 @@ void X86FrameLowering::adjustFrameForMsvcCxxEh(MachineFunction &MF) const {
 void X86FrameLowering::processFunctionBeforeFrameIndicesReplaced(
     MachineFunction &MF, RegScavenger *RS) const {
   auto *X86FI = MF.getInfo<X86MachineFunctionInfo>();
+
+  if (MF.hasWinCFI() && MF.getFunction().hasFnAttribute("zero-call-used-regs"))
+    for (MachineBasicBlock &MBB : MF) {
+      auto Start = MBB.end();
+      for (auto I = MBB.begin(), E = MBB.end(); I != E; ++I) {
+        if (I->getOpcode() == X86::SEH_BeginEpilogue)
+          Start = I;
+        if (I->getOpcode() != X86::SEH_EndEpilogue || Start == E)
+          continue;
+        auto First = std::next(I), Last = First;
+        while (Last != E && !Last->isTerminator() &&
+               Last->getFlag(MachineInstr::FrameDestroy)) {
+          Last->clearFlag(MachineInstr::FrameDestroy);
+          ++Last;
+        }
+        MBB.splice(Start, &MBB, First, Last);
+        break;
+      }
+    }
 
   if (STI.is32Bit() && MF.hasEHFunclets())
     restoreWinEHStackPointersInParent(MF);

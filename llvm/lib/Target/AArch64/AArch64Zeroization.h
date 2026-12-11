@@ -21,7 +21,7 @@ class MCSymbol;
 /// function.
 bool shouldVerifyAArch64ZeroizedRegisters(const MachineFunction &MF);
 
-/// Whether the base ELF ABI exposes fixed-width V8–V15 upper halves.
+/// Whether the calling convention exposes fixed-width V8-V15 upper halves.
 bool hasAArch64ZeroizeUpperLaneABI(const MachineFunction &MF);
 
 /// Whether this is the supported Android SCS transfer to _Unwind_Resume.

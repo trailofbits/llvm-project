@@ -16,11 +16,15 @@ declare i32 @__CxxFrameHandler3(...)
 ;
 ; CHECK-LABEL: cleanup_funclet:
 ; CHECK:       xorl %edx, %edx
+; CHECK-NEXT:  .seh_startepilogue
+; CHECK:       .seh_endepilogue
 ; CHECK-NEXT:  retq
 ; The cleanup funclet is a separate function in the object file, and it is
 ; cleared before it returns to the unwinder.
 ; CHECK-LABEL: "?dtor$2@?0?cleanup_funclet@4HA":
 ; CHECK:       xorl %edx, %edx
+; CHECK-NEXT:  .seh_startepilogue
+; CHECK:       .seh_endepilogue
 ; CHECK-NEXT:  retq # CLEANUPRET
 define void @cleanup_funclet() "zero-call-used-regs"="used-gpr" personality ptr @__CxxFrameHandler3 {
 entry:

@@ -65,12 +65,14 @@ static bool mayInstrumentZeroizeExits(const Function &F) {
 
 bool llvm::hasAArch64ZeroizeUpperLaneABI(const MachineFunction &MF) {
   const auto &STI = MF.getSubtarget<AArch64Subtarget>();
-  // In base AAPCS64 only D8-D15 are preserved. Writing the corresponding
-  // upper V lanes also zeroes the bits above V in an SVE Z register. The
-  // lane insert is a NEON instruction, so what rules it out is a function
-  // that may run in streaming mode, not the availability of SME.
-  return STI.isTargetELF() &&
-         MF.getFunction().getCallingConv() == CallingConv::C &&
+  // In base AAPCS64 only D8-D15 are preserved, and the Windows and Darwin
+  // variants of the C convention keep that rule. The fast convention shares
+  // it, and is what GlobalOpt gives an internal function. Writing the
+  // corresponding upper V lanes also zeroes the bits above V in an SVE Z
+  // register. The lane insert is a NEON instruction, so what rules it out is a
+  // function that may run in streaming mode, not the availability of SME.
+  CallingConv::ID CC = MF.getFunction().getCallingConv();
+  return (CC == CallingConv::C || CC == CallingConv::Fast) &&
          STI.hasFPARMv8() && !STI.isStreaming() && !STI.isStreamingCompatible();
 }
 
