@@ -167,8 +167,21 @@ attributes #0 = { "zeroize-stack"="used" "zero-call-used-regs"="all-gpr" "zeroiz
 ; CHECK-NEXT: blt [[FAILURE:.Lcleanup_failure[0-9]+]]
 ; CHECK-NEXT: mov r0, #7
 ; CHECK-NEXT: bne [[RETURN:.Lcleanup_return[0-9]+]]
+; CHECK: mov r11, r9
 ; CHECK: str r9, [sp, #36]
 ; CHECK: bl __gnu_unwind_frame
+; CHECK: bl _Unwind_VRS_Set
+; CHECK: cmp r11, #0
+; CHECK-NEXT: beq [[CARRIER_DONE:.Lcleanup_carrier_done[0-9]+]]
+; CHECK-NEXT: and r10, r4, #3
+; CHECK-NEXT: cmp r10, #1
+; CHECK-NEXT: bne [[CARRIER_DONE]]
+; CHECK-NEXT: mov r10, #0
+; CHECK-NEXT: str r10, [r11]
+; CHECK-NEXT: str r10, [r11, #4]
+; CHECK-NEXT: str r10, [r11, #8]
+; CHECK-NEXT: str r10, [r11, #12]
+; CHECK-NEXT: [[CARRIER_DONE]]:
 ; CHECK: [[RETURN]]:
 ; CHECK: ldm r12, {r4, r5, r6, r7, r8, r9, r10, r11, lr}
 ; CHECK-COUNT-24: str r1, [sp

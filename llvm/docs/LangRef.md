@@ -2954,10 +2954,11 @@ fn -> other_fn -> other_fn ; fn is norecurse
     and recover the caller without rereading erased slots. Each personality
     restores its ABI registers and erases its entire private 96-byte allocation,
     including padding and saved slots, on every success and error return.
-    The separate 16-byte carrier is not included in that wipe and has no
-    post-use erasure guarantee. Incoming caller context may be sensitive; the
-    carrier preserves only preexisting interface values, never protected
-    working temporaries.
+    The function's personality erases the separate 16-byte carrier after a
+    successful phase-two step past the protected frame. A virtual walk or
+    a failed step leaves it available for a subsequent unwind. Incoming
+    caller context may be sensitive. The carrier holds only preexisting
+    interface values.
     Existing unwind-runtime allocations are outside this private-frame proof.
     This protocol is verified against the tested GNU and LLVM implementations
     of that extension; it does not establish portability to every EHABI runtime

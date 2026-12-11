@@ -76,24 +76,24 @@ The same gate also runs:
   ordinary versus destructor-throws-during-unwind paths. These preserve the
   generated terminate handler's behavior. They do not observe erasure at
   process termination.
-- **Two raw helper executions:** one per ISA, with 62 controlled API/success/error
-  cases each. They export aliases for the actual emitted personalities and add
-  no memory observer or clearing instructions. The assembly caller checks
-  restored R4-R11 and cleared R1-R3/R12/NZCVQ immediately after return. Positive
-  selectors 1 and 2 must retain INSTALL_CONTEXT and the selected virtual state;
-  negative selectors fail. These checks make no private-memory observation.
-- **Ten raw mutation controls:** independently omit the R2 or NZCVQ clear in each
-  personality, plus remove the positive-handler pass-through, for both ISAs.
-  The gate requires the specific incorrect physical state or handler result,
-  not merely a nonzero exit. A phase-personality failure cannot mask the
-  helper-personality omission.
+- **Two raw helper executions:** one per ISA, with 76 controlled API/success/error
+  cases each. The assembly caller checks restored R4-R11 and cleared
+  R1-R3/R12/NZCVQ immediately after return from the emitted personalities.
+  Positive selectors 1 and 2 must retain INSTALL_CONTEXT and the selected
+  virtual state. Negative selectors fail. The carrier cases also check the
+  caller's reconstructed state, the complete carrier wipe after a successful
+  phase-two step, and preservation during a virtual walk or a failed step.
+- **Twelve raw mutation controls:** omit the R2 or NZCVQ clear in each
+  personality, remove the positive-handler pass-through, or omit the carrier
+  LR store, for both ISAs. Each mutation requires its specific failed check.
 
 The mixed fixture observes the entire original allocation only at actual
 escaping cleanup transfers, with a wrapper restricted to its code section.
 Normal/local-catch cases check behavior and caller state, not residual stack
 bytes after an ordinary return. The 16-byte carrier contains incoming interface
 context and is separate from both the original frame and the two private
-96-byte allocations; these checks do not claim its post-use erasure.
+96-byte allocations. The mixed fixture observes the carrier before the
+unwinder consumes it. The raw helper cases observe it after the unwind step.
 
 Private-memory instrumentation necessarily restores its own temporary registers
 and flags. Its results establish the complete private-memory wipe, while the
