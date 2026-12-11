@@ -8885,9 +8885,11 @@ calling convention:
   zero, and one constant continuation per function. Its pointer derives only
   from the permitted original SP; continuation and entry addresses depend only
   on fixed code and load context. Two local personalities erase their entire
-  96-byte private allocations on all success and error returns. The separate
-  carrier has no post-use erasure guarantee; restored incoming context is not
-  necessarily public data. This uses the public VRS interface and GNU
+  96-byte private allocations on all success and error returns. After a
+  successful phase-two step past the protected frame, the personality erases
+  the separate carrier. A virtual walk or a failed step leaves it available
+  for a subsequent unwind. Restored incoming context may be sensitive.
+  This uses the public VRS interface and GNU
   ``__gnu_unwind_frame`` extension as exercised by
   the tested GNU and LLVM runtimes, not a guarantee for every EHABI runtime or
   asynchronous instruction-boundary unwinding. Existing runtime allocations are

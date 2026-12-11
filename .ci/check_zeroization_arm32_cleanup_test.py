@@ -45,6 +45,7 @@ def personalities() -> str:
         text += f"{symbol}:\n  .save {{{registers}}}\n  push {{{registers}}}\n"
         text += "  .pad #60\n  sub sp, sp, #60\n  bl runtime\n"
         if name == "personality":
+            text += "  str r10, [r11, #4]\n"
             text += "  mov r0, #7\n  bne .Lcleanup_return0\n.Lcleanup_return0:\n"
         text += "  ldm r12, {r4, lr}\n"
         text += "  str r1, [sp]\n"
@@ -137,6 +138,16 @@ class ArmCleanupTests(unittest.TestCase):
         self.assertEqual(conflated.count("mov r2, #0"), 2)
         with self.assertRaisesRegex(ValueError, "positive-handler"):
             runner.raw_personalities(source.replace("bne .Lcleanup_return0", "nop"), "conflate")
+
+    def test_raw_carrier_mutation_requires_exactly_one_omitted_store(self):
+        source = personalities()
+        store = "  str r10, [r11, #4]\n"
+        changed = runner.raw_personalities(source, "carrier")
+        self.assertNotIn(store, changed)
+        self.assertEqual(changed.count("nop"), 1)
+        for replacement in ("", store * 2):
+            with self.assertRaisesRegex(ValueError, "carrier LR clear"):
+                runner.raw_personalities(source.replace(store, replacement), "carrier")
 
     def test_private_observer_rejects_partial_or_extended_allocations(self):
         source = personalities()

@@ -795,6 +795,11 @@ def raw_personalities(assembly: str, mutation: str) -> str:
                 r"^\s*msr\s+APSR_nzcvq, r1$", "\tnop", body, flags=re.MULTILINE
             )
             require(count == 1, "Expected one production NZCVQ clear")
+        if mutation == "carrier" and index == 0:
+            changed, count = re.subn(
+                r"^\s*str\s+r10, \[r11, #4\]$", "\tnop", body, flags=re.MULTILINE
+            )
+            require(count == 1, "Expected one carrier LR clear")
         if mutation == "conflate" and index == 0:
             changed, count = re.subn(
                 r"(mov\s+r0, #7\n)\s*bne\s+\.Lcleanup_return[0-9]+", r"\1\tnop", body
@@ -825,7 +830,8 @@ def raw_helper_matrix(args: argparse.Namespace) -> list[dict[str, object]]:
     options = ["-Wl," + ",".join(f"--wrap={name}" for name in wraps)]
     for isa in ("arm", "thumb"):
         original = (args.output / f"small-{isa}-protected.s").read_text()
-        for mutation in ("none", "0-r2", "1-r2", "0-flags", "1-flags", "conflate"):
+        mutations = ("none", "0-r2", "1-r2", "0-flags", "1-flags", "conflate", "carrier")
+        for mutation in mutations:
             stem = f"raw-helper-{isa}-{mutation}"
             (args.output / f"{stem}.s").write_text(raw_personalities(original, mutation))
             assemble(args, stem)
@@ -844,19 +850,17 @@ def raw_helper_matrix(args: argparse.Namespace) -> list[dict[str, object]]:
             if mutation == "none":
                 require(
                     re.fullmatch(
-                        r"PASS raw-helper cases=62 physical-registers=checked "
-                        r"memory=unobserved\n",
+                        r"PASS raw-helper cases=76 physical-registers=checked carrier=checked\n",
                         text,
                     )
                     is not None,
                     "Missing raw ABI result",
                 )
             else:
-                expected = (
-                    "FAIL helper-status actual=8 expected=7\n"
-                    if mutation == "conflate"
-                    else ("FAIL helper-status actual=99 expected=")
-                )
+                expected = {
+                    "conflate": "FAIL helper-status actual=8 expected=7\n",
+                    "carrier": "FAIL carrier-residue\n",
+                }.get(mutation, "FAIL helper-status actual=99 expected=")
                 require(
                     text.startswith(expected),
                     "Raw mutation failed for an unrelated reason",
@@ -866,6 +870,7 @@ def raw_helper_matrix(args: argparse.Namespace) -> list[dict[str, object]]:
                     "binary": binary.name,
                     "mutation": mutation,
                     "private_memory_observed": False,
+                    "carrier_memory_observed": mutation in ("none", "carrier"),
                     "log": log.name,
                     "passed": True,
                 }
@@ -902,7 +907,7 @@ def main() -> int:
     terminate = terminate_matrix(args)
     raw = raw_helper_matrix(args)
     require(
-        len(mixed) == 216 and len(terminate) == 8 and len(raw) == 12,
+        len(mixed) == 216 and len(terminate) == 8 and len(raw) == 14,
         "Incomplete mixed-handler or raw-helper matrix",
     )
     artifacts = {
@@ -926,7 +931,7 @@ def main() -> int:
     (args.output / "results.json").write_text(json.dumps(report, indent=2) + "\n")
     print(
         "PASS: existing 68 cleanup checks; 216 mixed-handler cases; "
-        "8 terminate cases; 12 raw-helper checks"
+        "8 terminate cases; 14 raw-helper checks"
     )
     return 0
 
