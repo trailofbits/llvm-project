@@ -1162,7 +1162,10 @@ bool FastISel::selectCall(const User *I) {
       ExtraInfo |= InlineAsm::Extra_HasSideEffects;
     if (IA->isAlignStack())
       ExtraInfo |= InlineAsm::Extra_IsAlignStack;
-    if (IA->canThrow())
+    const Function &F = *Call->getFunction();
+    const bool ClearsOnExit =
+        F.hasZeroizeStack() || F.hasFnAttribute("zeroize-flags");
+    if (IA->canThrow() && (!ClearsOnExit || !Call->doesNotThrow()))
       ExtraInfo |= InlineAsm::Extra_MayUnwind;
     if (Call->isConvergent())
       ExtraInfo |= InlineAsm::Extra_IsConvergent;
