@@ -26,6 +26,7 @@
 #include "llvm/IR/Intrinsics.h"
 #include "llvm/IR/IntrinsicsWebAssembly.h"
 #include "llvm/Support/SaveAndRestore.h"
+#include "llvm/TargetParser/ARMTargetParser.h"
 
 using namespace clang;
 using namespace CodeGen;
@@ -479,6 +480,22 @@ void CodeGenFunction::EmitCXXThrowExpr(const CXXThrowExpr *E,
     EmitBlock(createBasicBlock("throw.cont"));
 }
 
+static bool hasZeroizeEHABITarget(const TargetInfo &Target,
+                                 const CodeGenOptions &CodeGenOpts) {
+  const llvm::Triple &Triple = Target.getTriple();
+  if (!Triple.isTargetEHABICompatible() || CodeGenOpts.hasDWARFExceptions())
+    return false;
+
+  llvm::ARM::ArchKind Arch = llvm::ARM::parseCPUArch(Target.getTargetOpts().CPU);
+  if (Arch == llvm::ARM::ArchKind::INVALID)
+    Arch = llvm::ARM::parseArch(Triple.getArchName());
+  StringRef ArchName = llvm::ARM::getArchName(Arch);
+  llvm::ARM::ProfileKind Profile = llvm::ARM::parseArchProfile(ArchName);
+  return (Profile == llvm::ARM::ProfileKind::A ||
+          Profile == llvm::ARM::ProfileKind::R) &&
+         llvm::ARM::parseArchVersion(ArchName) >= 7;
+}
+
 namespace {
 struct ZeroizeUnwindCleanup final : EHScopeStack::Cleanup {
   void Emit(CodeGenFunction &CGF, Flags) override {
@@ -495,7 +512,9 @@ void CodeGenFunction::PushZeroizeUnwindCleanup(const FunctionDecl &FD) {
   const bool IsX86LP64 =
       Triple.getArch() == llvm::Triple::x86_64 && !Triple.isX32();
   if (!LO.Exceptions || !LO.CXXExceptions || LO.IgnoreExceptions ||
-      !Triple.isOSBinFormatELF() || !(IsX86LP64 || Triple.isAArch64(64)) ||
+      !Triple.isOSBinFormatELF() ||
+      !(IsX86LP64 || Triple.isAArch64(64) ||
+        hasZeroizeEHABITarget(getTarget(), CGM.getCodeGenOpts())) ||
       &EHPersonality::get(*this) != &EHPersonality::GNU_CPlusPlus)
     return;
 
