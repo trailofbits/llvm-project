@@ -2630,6 +2630,9 @@ public:
   /// EmitEndEHSpec - Emit the end of the exception spec.
   void EmitEndEHSpec(const Decl *D);
 
+  /// Push the outer cleanup used to erase a protected frame during unwinding.
+  void PushZeroizeUnwindCleanup(const FunctionDecl &FD);
+
   /// getTerminateLandingPad - Return a landing pad that just calls terminate.
   llvm::BasicBlock *getTerminateLandingPad();
 
