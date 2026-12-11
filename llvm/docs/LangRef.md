@@ -2767,7 +2767,9 @@ fn -> other_fn -> other_fn ; fn is norecurse
 :   This attribute requests zeroization of the target's non-allocatable
     condition state at every supported function exit, after stack and register
     clearing. It takes no value. It does not implicitly request clearing of
-    the function's stack or general-purpose registers. Temporary registers
+    the function's stack or general-purpose registers. Machine outlining keeps
+    the exit block in the protected function so the emitted clear and transfer
+    remain together. Temporary registers
     required for the sequence are cleared even when `"zero-call-used-regs"`
     is absent or selects `"skip"`.
 

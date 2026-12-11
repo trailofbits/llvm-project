@@ -1288,6 +1288,12 @@ void MachineOutliner::populateMapper(InstructionMapper &Mapper, Module &M) {
 
     for (MachineBasicBlock &MBB : *MF) {
       LLVM_DEBUG(dbgs() << "  MAPPING MBB: '" << MBB.getName() << "'\n");
+      // PEI clears condition state in the exit block. A new call after any
+      // part of that sequence could clobber it, and an outlined return would
+      // move the exit out of the function checked by the final verifier.
+      if (MBB.succ_empty() && F.hasFnAttribute("zeroize-flags"))
+        continue;
+
       // If there isn't anything in MBB, then there's no point in outlining from
       // it.
       // If there are fewer than 2 instructions in the MBB, then it can't ever
