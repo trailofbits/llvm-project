@@ -53,6 +53,7 @@
 #include "llvm/IR/DiagnosticInfo.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/GlobalValue.h"
+#include "llvm/IR/InlineAsm.h"
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/RuntimeLibcalls.h"
 #include "llvm/InitializePasses.h"
@@ -1585,6 +1586,60 @@ static MachineInstr *getEnforceableExit(MachineBasicBlock &MBB) {
   return nullptr;
 }
 
+static StringRef getInlineAsmClearingConflict(const MachineInstr &MI,
+                                              Register StackPointer,
+                                              const TargetRegisterInfo &TRI) {
+  if (StackPointer && MI.modifiesRegister(StackPointer, &TRI))
+    return "inline assembly writes the stack pointer";
+  unsigned ExtraInfo = MI.getOperand(InlineAsm::MIOp_ExtraInfo).getImm();
+  if (!(ExtraInfo & InlineAsm::Extra_MayUnwind))
+    return {};
+  if (llvm::any_of(MI.getParent()->successors(),
+                   [](const MachineBasicBlock *Succ) { return Succ->isEHPad(); }))
+    return {};
+  return "unwinding inline assembly has no compiler-visible cleanup edge";
+}
+
+static StringRef
+getInlineAsmBlockClearingConflict(MachineBasicBlock &MBB, Register StackPointer,
+                                  const TargetRegisterInfo &TRI) {
+  bool HasInlineAsm = false;
+  for (const MachineInstr &MI : MBB.instrs()) {
+    if (!MI.isInlineAsm())
+      continue;
+    HasInlineAsm = true;
+    if (StringRef Conflict = getInlineAsmClearingConflict(MI, StackPointer, TRI);
+        !Conflict.empty())
+      return Conflict;
+  }
+  if (HasInlineAsm)
+    if (const MachineInstr *Exit = getEnforceableExit(MBB);
+        Exit && Exit->isInlineAsm())
+      return "inline assembly may leave without a compiler-visible exit";
+  return {};
+}
+
+static bool validateInlineAsmForClearing(MachineFunction &MF) {
+  const Function &F = MF.getFunction();
+  if (!F.hasZeroizeStack() && !F.hasFnAttribute("zeroize-flags"))
+    return true;
+
+  const auto &STI = MF.getSubtarget();
+  const TargetLowering *TLI = STI.getTargetLowering();
+  Register StackPointer =
+      TLI ? TLI->getStackPointerRegisterToSaveRestore() : Register();
+  const TargetRegisterInfo &TRI = *STI.getRegisterInfo();
+  for (MachineBasicBlock &MBB : MF) {
+    StringRef Conflict = getInlineAsmBlockClearingConflict(MBB, StackPointer, TRI);
+    if (Conflict.empty())
+      continue;
+    F.getContext().diagnose(DiagnosticInfoUnsupported{
+        F, Twine("cannot enforce function-exit clearing: ") + Conflict});
+    return false;
+  }
+  return true;
+}
+
 /// A short stable name for the exit \p ExitMI leaves through, for the print
 /// only. The emission does not classify exits; it only needs their position,
 /// which getEnforceableExit() gives.
@@ -1648,6 +1703,9 @@ static BitVector computeRegsToClearAtExit(
 /// This is the one place the steps are ordered and the one place they are
 /// emitted; see the comment on ClearingSequence for what the order is and why.
 void PEIImpl::insertClearingSequences(MachineFunction &MF) {
+  if (!validateInlineAsmForClearing(MF))
+    return;
+
   // Plan once for the function: which steps run cannot depend on the exit, or
   // the sequence would not be one sequence (what a step covers can, and the
   // register clear settles that per exit). Planning before emission also

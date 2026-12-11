@@ -2853,7 +2853,6 @@ fn -> other_fn -> other_fn ; fn is norecurse
     returning, so that data the frame held is not left readable to whatever
     runs on those addresses next. It takes an optional string value selecting
     how much of the frame is cleared:
-
     - `"used"` clears every stack slot the function used.
     - `"sensitive"` clears every stack slot except those whose contents can be
       traced back to a source-level object marked
@@ -2875,6 +2874,15 @@ fn -> other_fn -> other_fn ; fn is norecurse
     nothing else. What a lost mark can never do is weaken the guarantee: an
     unmarked object is cleared, as is every frame slot with no source-level
     provenance.
+
+    Inline assembly in a function requesting stack or flags clearing must
+    preserve the stack pointer. It may access the function's stack storage
+    through declared operands within the compiler-managed frame. The compiler
+    must see every intra-function successor and any unwind edge. Code generation
+    diagnoses explicit stack-pointer writes, unwinding assembly without a visible
+    cleanup edge, and opaque assembly with no compiler-visible exit. The assembly
+    author is responsible for respecting these limits within the template and
+    for declaring every affected register.
 
     A transform may not leave a function carrying this attribute with a frame
     that is not cleared on every return from it.

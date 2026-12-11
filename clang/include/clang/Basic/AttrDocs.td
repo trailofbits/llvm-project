@@ -8928,6 +8928,12 @@ stack request. LLVM's attribute compatibility rules prevent inlining an
 annotated callee into a caller without a stack request, even if
 ``always_inline`` is present.
 
+Inline assembly must preserve the stack pointer and declare the registers and
+frame storage it uses. Compiler-visible branches such as
+``asm goto`` can use the normal clearing epilogues. Code generation diagnoses
+explicit writes to the stack pointer, unwinding assembly without a cleanup
+edge, and opaque assembly that can leave without a compiler-visible exit.
+
 The requests describe the annotated function's own storage. They do not track
 copies in a caller's frame or on the heap, clear callees' frames, or provide
 clearing after a ``longjmp`` that bypasses the function's exit code.
