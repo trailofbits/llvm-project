@@ -67,6 +67,7 @@ static constexpr Case Cases[] = {
     {7, 0, 1, 8, false, false}, {7, 1, 1, 7, false, false},
     {7, 2, 1, 7, false, false}, {7, ~0U, 1, 9, false, false},
     {8, 0, 1, 8, false, true},  {8, 0, 2, 8, false, false},
+    {8, 0, 0, 8, false, true},  {8, 0, 9, 8, false, true},
     {8, 0, 1, 7, true, false},  {8, 0, 2, 8, true, false},
 };
 static Context context_for(const Case &test) {
@@ -92,10 +93,10 @@ static bool handler_preserved(const Context &ctx, unsigned installed_selector) {
          ctx.regs[15] == reinterpret_cast<unsigned>(landing);
 }
 static bool run_case(const Case &test, unsigned failure) {
-  record[0] = 0x1919;
-  record[1] = reinterpret_cast<unsigned>(landing);
-  record[2] = 0;
-  record[3] = reinterpret_cast<unsigned>(after_cleanup);
+  const unsigned saved[] = {0x1919, reinterpret_cast<unsigned>(landing), 0,
+                            reinterpret_cast<unsigned>(after_cleanup)};
+  for (unsigned i = 0; i != 4; ++i)
+    record[i] = saved[i];
   Context ctx = context_for(test);
   in_helper = test.helper;
   selector = test.selector;
@@ -115,6 +116,19 @@ static bool run_case(const Case &test, unsigned failure) {
     std::puts("FAIL handler-context");
     return false;
   }
+  if (!failure && test.completed &&
+      (ctx.regs[4] != saved[0] || ctx.regs[15] != saved[1] ||
+       ctx.regs[13] != reinterpret_cast<unsigned>(record) + 48)) {
+    std::puts("FAIL caller-context");
+    return false;
+  }
+  bool wiped = !failure && test.completed && (test.state & 3) == 1;
+  for (unsigned i = 0; i != 4; ++i) {
+    if (record[i] != (wiped ? 0 : saved[i])) {
+      std::puts(wiped ? "FAIL carrier-residue" : "FAIL premature-carrier-wipe");
+      return false;
+    }
+  }
   return true;
 }
 int main() {
@@ -131,6 +145,6 @@ int main() {
     }
   }
   std::printf(
-      "PASS raw-helper cases=%u physical-registers=checked memory=unobserved\n",
+      "PASS raw-helper cases=%u physical-registers=checked carrier=checked\n",
       total);
 }
