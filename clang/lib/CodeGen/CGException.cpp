@@ -492,9 +492,10 @@ struct ZeroizeUnwindCleanup final : EHScopeStack::Cleanup {
 void CodeGenFunction::PushZeroizeUnwindCleanup(const FunctionDecl &FD) {
   const LangOptions &LO = getLangOpts();
   const llvm::Triple &Triple = getTarget().getTriple();
+  const bool IsX86LP64 =
+      Triple.getArch() == llvm::Triple::x86_64 && !Triple.isX32();
   if (!LO.Exceptions || !LO.CXXExceptions || LO.IgnoreExceptions ||
-      !Triple.isOSBinFormatELF() ||
-      Triple.getArch() != llvm::Triple::x86_64 || Triple.isX32() ||
+      !Triple.isOSBinFormatELF() || !(IsX86LP64 || Triple.isAArch64(64)) ||
       &EHPersonality::get(*this) != &EHPersonality::GNU_CPlusPlus)
     return;
 
