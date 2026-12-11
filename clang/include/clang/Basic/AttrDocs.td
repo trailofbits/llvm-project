@@ -8862,7 +8862,9 @@ calling convention:
   The compiler restores saved caller registers and clears the original frame.
   The helper allocates separate storage strictly below the erased frame and
   calls ``_Unwind_Resume``. Its unwind rules preserve the original function's
-  frame identity and restore the caller's context.
+  frame identity and restore the caller's context. Clang also adds this
+  cleanup for potentially throwing calls without a source-level destructor
+  when C++ exceptions are enabled.
 * On AArch64 Android API level 29 and later, a supported fixed frame can use
   the shadow call stack with X18 reserved and SVE disabled. The cleanup clears
   the owned frame and NZCV before calling ``_Unwind_Resume``. The unwinder
