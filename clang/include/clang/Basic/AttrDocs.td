@@ -8873,8 +8873,9 @@ calling convention:
   fixed frames up to 224 bytes with contiguous saved R4-R11/LR slots, including
   R4 and LR. The compiler saves R4 when needed. Cleanup, typed catch and
   catch-all landing pads are supported; local catches retain the active frame
-  until it actually exits. Generated terminate handlers preserve termination
-  behavior without promising erasure on process termination. A frame pointer is
+  until it actually exits. Clang adds a cleanup for potentially throwing calls
+  in this profile when C++ exceptions are enabled. Generated terminate handlers
+  preserve termination behavior. A frame pointer is
   supported when it addresses its own save slot; the AAPCS frame chain is not.
   Saved VFP registers, exception filters, funclets, and reserved working
   registers R0-R12/LR other than the function's own frame pointer, including
