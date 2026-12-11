@@ -4,6 +4,7 @@
 ; RUN: llc -mtriple=x86_64-linux-gnu -mattr=+sahf -O0 -verify-machineinstrs < %t/invoke.ll | FileCheck %s --check-prefix=INVOKE
 ; RUN: not llc -mtriple=x86_64-linux-gnu < %t/sp.ll -o /dev/null 2>&1 | FileCheck %s --check-prefix=SP
 ; RUN: not llc -mtriple=x86_64-linux-gnu < %t/unwind.ll -o /dev/null 2>&1 | FileCheck %s --check-prefix=UNWIND
+; RUN: not llc -mtriple=x86_64-linux-gnu < %t/unrelated-invoke.ll -o /dev/null 2>&1 | FileCheck %s --check-prefix=UNWIND
 ; RUN: not llc -mtriple=x86_64-linux-gnu < %t/terminal.ll -o /dev/null 2>&1 | FileCheck %s --check-prefix=TERMINAL
 
 ;--- valid.ll
@@ -96,6 +97,25 @@ define void @unwind_without_cleanup() "zeroize-flags" {
   call void asm sideeffect unwind "", ""()
   ret void
 }
+
+;--- unrelated-invoke.ll
+
+declare i32 @__gxx_personality_v0(...)
+declare void @may_throw()
+
+define void @unwind_before_unrelated_invoke() #0 personality ptr @__gxx_personality_v0 {
+  call void asm sideeffect unwind "", ""()
+  invoke void @may_throw() to label %normal unwind label %cleanup
+
+normal:
+  ret void
+
+cleanup:
+  %exception = landingpad {ptr, i32} cleanup
+  resume {ptr, i32} %exception
+}
+
+attributes #0 = { "zero-call-used-regs"="all" "zeroize-flags" "zeroize-stack"="used" }
 
 ;--- terminal.ll
 
