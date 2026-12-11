@@ -69,6 +69,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cstdint>
+#include <iterator>
 #include <limits>
 #include <utility>
 #include <vector>
@@ -1586,16 +1587,38 @@ static MachineInstr *getEnforceableExit(MachineBasicBlock &MBB) {
   return nullptr;
 }
 
+static bool hasInlineAsmCleanupEdge(const MachineInstr &MI) {
+  const MachineBasicBlock &MBB = *MI.getParent();
+  const auto FindEHLabel = [](auto Instructions) -> const MCSymbol * {
+    for (const MachineInstr &I : Instructions)
+      if (I.isEHLabel())
+        return I.getOperand(0).getMCSymbol();
+    return nullptr;
+  };
+  // An EH successor alone could belong to an unrelated invoke in this block.
+  const MCSymbol *Begin = FindEHLabel(
+      llvm::reverse(make_range(MBB.instr_begin(), MI.getIterator())));
+  const MCSymbol *End =
+      FindEHLabel(make_range(std::next(MI.getIterator()), MBB.instr_end()));
+  if (!Begin || !End)
+    return false;
+
+  return llvm::any_of(MI.getMF()->getLandingPads(), [&](const LandingPadInfo &Pad) {
+    if (!Pad.LandingPadBlock)
+      return false;
+    auto It = llvm::find(Pad.BeginLabels, Begin);
+    return It != Pad.BeginLabels.end() &&
+           Pad.EndLabels[It - Pad.BeginLabels.begin()] == End;
+  });
+}
+
 static StringRef getInlineAsmClearingConflict(const MachineInstr &MI,
                                               Register StackPointer,
                                               const TargetRegisterInfo &TRI) {
   if (StackPointer && MI.modifiesRegister(StackPointer, &TRI))
     return "inline assembly writes the stack pointer";
   unsigned ExtraInfo = MI.getOperand(InlineAsm::MIOp_ExtraInfo).getImm();
-  if (!(ExtraInfo & InlineAsm::Extra_MayUnwind))
-    return {};
-  if (llvm::any_of(MI.getParent()->successors(),
-                   [](const MachineBasicBlock *Succ) { return Succ->isEHPad(); }))
+  if (!(ExtraInfo & InlineAsm::Extra_MayUnwind) || hasInlineAsmCleanupEdge(MI))
     return {};
   return "unwinding inline assembly has no compiler-visible cleanup edge";
 }
