@@ -4438,9 +4438,9 @@ void ARMFrameLowering::adjustForSegmentedStacks(
   // Sadly, this currently doesn't support varargs, platforms other than
   // android/linux. Note that thumb1/thumb2 are support for android/linux.
   if (MF.getFunction().isVarArg())
-    report_fatal_error("Segmented stacks do not support vararg functions.");
+    reportFatalUsageError("Segmented stacks do not support vararg functions.");
   if (!ST->isTargetAndroid() && !ST->isTargetLinux())
-    report_fatal_error("Segmented stacks not supported on this platform.");
+    reportFatalUsageError("Segmented stacks not supported on this platform.");
 
   MachineFrameInfo &MFI = MF.getFrameInfo();
   const ARMBaseInstrInfo &TII =
