@@ -7,7 +7,9 @@
 ; RUN: llc -mtriple=x86_64-pc-windows-msvc -mattr=+avx512f -verify-machineinstrs < %s \
 ; RUN:   | FileCheck %s --check-prefixes=CHECK,WIN,AVX
 ; RUN: llc -mtriple=x86_64-pc-windows-msvc -verify-machineinstrs < %s \
-; RUN:   | FileCheck %s --check-prefixes=CHECK,WIN,NOAVX --implicit-check-not=vmovaps
+; RUN:   | FileCheck %s --check-prefixes=CHECK,WIN --implicit-check-not=vmovaps
+; RUN: llc -mtriple=x86_64-pc-windows-msvc -mattr=+avx,+egpr -verify-machineinstrs < %s \
+; RUN:   | FileCheck %s --check-prefix=V3
 ; RUN: llc -mtriple=x86_64-unknown-linux-gnu -mattr=+avx -verify-machineinstrs < %s \
 ; RUN:   | FileCheck %s --check-prefixes=CHECK,SYSV
 ; RUN: llc -mtriple=x86_64-pc-windows-msvc -mattr=+avx -filetype=obj < %s \
@@ -37,11 +39,9 @@ define i64 @all(i64 %x) "zero-call-used-regs"="all" {
 ; AVX-NEXT:   vmovaps %xmm15, %xmm15
 ; AVX-NEXT:   .seh_startepilogue
 ; WIN:        .seh_endepilogue
-; AVX-NOT:    vmovaps
-; AVX:        retq
+; WIN-NEXT:   retq
 ; SYSV:       vxorps %xmm15, %xmm15, %xmm15
 ; SYSV-NEXT:  retq
-; NOAVX:      retq
   %s = alloca i64
   call void @g(ptr %s)
   ret i64 %x
@@ -53,13 +53,21 @@ define i64 @all(i64 %x) "zero-call-used-regs"="all" {
 ; ENC:       c4 41 78 28 ff {{ *}}vmovaps %xmm15, %xmm15
 ; ENC-NEXT:  addq $0x{{[0-9a-f]+}}, %rsp
 
-; A register the function writes is reloaded first, then cleared above.
+; Unwind v1 reloads the saved XMM before its epilogue. In v3 the reload
+; belongs to the epilogue and also zeroes the upper bits.
 define i64 @saved(i64 %x) "zero-call-used-regs"="all" {
 ; CHECK-LABEL: saved:
 ; AVX:        vmovaps {{[0-9]+}}(%rsp), %xmm6
-; AVX-NEXT:   vmovaps %xmm6, %xmm6
+; AVX:        vmovaps %xmm6, %xmm6
 ; AVX:        .seh_startepilogue
 ; CHECK:      retq
+; V3-LABEL:   saved:
+; V3:         .seh_unwindversion 3
+; V3:         vmovaps %xmm15, %xmm15
+; V3-NEXT:    .seh_startepilogue
+; V3:         vmovaps {{[0-9]+}}(%rsp), %xmm6
+; V3:         .seh_endepilogue
+; V3-NEXT:    retq
   %s = alloca i64
   call void @g(ptr %s)
   call void asm sideeffect "", "~{xmm6}"()
@@ -114,8 +122,9 @@ define i64 @empty(i64 %x) "zero-call-used-regs" {
 define i64 @resume(i64 %x) "zero-call-used-regs"="all" personality ptr @__gxx_personality_seh0 {
 ; MIR-LABEL: name: resume
 ; MIR:       bb.{{[0-9]+}}.ok:
-; MIR:         $xmm6 = VMOVAPSrr $xmm6
-; MIR:         $xmm7 = VMOVAPSrr $xmm7
+; MIR:         $xmm6 = VMOVAPSrr $xmm6, implicit-def $ymm6
+; MIR:         $xmm7 = VMOVAPSrr $xmm7, implicit-def $ymm7
+; MIR:         RET {{.*}}implicit $ymm6
 ; MIR:       bb.{{[0-9]+}}.lp (landing-pad):
 ; MIR:         $xmm6 = VMOVAPSrr undef $xmm6
 ; MIR-NEXT:    $xmm7 = VMOVAPSrr $xmm7

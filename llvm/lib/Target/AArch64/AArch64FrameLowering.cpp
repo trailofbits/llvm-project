@@ -1361,8 +1361,7 @@ void AArch64FrameLowering::emitZeroCallUsedRegs(
   // callee has already restored Dn. On a register-only resume the unwinder
   // can recover Dn from its stack slot and the physical Dn can be dead.
   Live.addLiveOuts(*ClearMBB);
-  // A Windows epilogue reload into Dn also zeroes the upper lane. Clear the
-  // remaining lanes before the recorded epilogue.
+  // A Windows epilogue reload into Dn also zeroes the upper lane.
   for (unsigned Q = AArch64::Q8; Q <= AArch64::Q15; ++Q) {
     if (!RegsToZero.test(TRI.getSubReg(Q, AArch64::dsub_hi)))
       continue;
@@ -1373,14 +1372,12 @@ void AArch64FrameLowering::emitZeroCallUsedRegs(
       continue;
     MachineInstrBuilder MIB;
     if (STI.isNeonAvailable())
-      MIB = BuildMI(*ClearMBB, SEHEpilogueStart, DL,
-                    TII.get(AArch64::INSvi64gpr), Q)
+      MIB = BuildMI(*ClearMBB, MBBI, DL, TII.get(AArch64::INSvi64gpr), Q)
                 .addReg(Q, RegState::Undef)
                 .addImm(1)
                 .addReg(AArch64::XZR);
     else
-      MIB = BuildMI(*ClearMBB, SEHEpilogueStart, DL,
-                    TII.get(AArch64::FMOVXDHighr), Q)
+      MIB = BuildMI(*ClearMBB, MBBI, DL, TII.get(AArch64::FMOVXDHighr), Q)
                 .addReg(AArch64::XZR)
                 .addImm(1);
     MIB.addReg(D, RegState::Implicit | getUndefRegState(Live.available(D)));
@@ -4060,10 +4057,14 @@ static void finishWin64RegisterClearingEpilogues(MachineFunction &MF) {
   const auto &TII = *MF.getSubtarget<AArch64Subtarget>().getInstrInfo();
   for (MachineBasicBlock &MBB : MF) {
     auto Terminator = MBB.getFirstTerminator();
-    auto End = find_if(make_range(MBB.begin(), Terminator),
-                       [](const MachineInstr &MI) {
-                         return MI.getOpcode() == AArch64::SEH_EpilogEnd;
-                       });
+    auto Start = find_if(make_range(MBB.begin(), Terminator),
+                         [](const MachineInstr &MI) {
+                           return MI.getOpcode() == AArch64::SEH_EpilogStart;
+                         });
+    auto End =
+        find_if(make_range(Start, Terminator), [](const MachineInstr &MI) {
+          return MI.getOpcode() == AArch64::SEH_EpilogEnd;
+        });
     if (End == Terminator)
       continue;
 
@@ -4072,6 +4073,14 @@ static void finishWin64RegisterClearingEpilogues(MachineFunction &MF) {
     auto I = std::next(End);
     while (I != Terminator && I->getFlag(MachineInstr::FrameDestroy)) {
       auto Clear = I++;
+      // PEI has now made the lane definitions live at the exit. Place them
+      // before the epilogue so they need no unwind codes of their own.
+      if (Clear->getOpcode() == AArch64::INSvi64gpr ||
+          Clear->getOpcode() == AArch64::FMOVXDHighr) {
+        Clear->clearFlag(MachineInstr::FrameDestroy);
+        MBB.splice(Start, &MBB, Clear);
+        continue;
+      }
       BuildMI(MBB, I, Clear->getDebugLoc(), TII.get(AArch64::SEH_Nop))
           .setMIFlag(MachineInstr::FrameDestroy);
     }

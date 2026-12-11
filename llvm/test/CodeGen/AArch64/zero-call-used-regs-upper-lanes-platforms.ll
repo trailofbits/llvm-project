@@ -4,6 +4,10 @@
 
 ; RUN: llc -mtriple=aarch64-pc-windows-msvc -verify-machineinstrs < %s \
 ; RUN:   | FileCheck %s --check-prefixes=CHECK,GEN,WIN
+; RUN: llc -mtriple=aarch64-pc-windows-msvc -stop-after=prolog-epilog \
+; RUN:   -verify-machineinstrs < %s | FileCheck %s --check-prefix=PEI
+; RUN: llc -mtriple=aarch64-pc-windows-msvc -mattr=-neon -verify-machineinstrs \
+; RUN:   < %s | FileCheck %s --check-prefix=SCALAR
 ; RUN: llc -mtriple=arm64-apple-macosx -verify-machineinstrs < %s \
 ; RUN:   | FileCheck %s --check-prefixes=CHECK,DARWIN
 ; RUN: llc -mtriple=arm64e-apple-darwin -verify-machineinstrs < %s \
@@ -35,6 +39,14 @@ define i64 @all(i64 %x) "zero-call-used-regs"="all" {
 ; WIN-NOT:      .d[1], xzr
 ; WIN:          .seh_endepilogue
 ; WIN-NEXT:     ret
+; PEI-LABEL:   name: all
+; PEI:         RET_ReallyLR
+; PEI-SAME:    implicit $q8, implicit $q9, implicit $q10, implicit $q11,
+; PEI-SAME:    implicit $q12, implicit $q13, implicit $q14, implicit $q15
+; SCALAR-LABEL: all:
+; SCALAR:       fmov v8.d[1], xzr
+; SCALAR:       fmov v15.d[1], xzr
+; SCALAR:       .seh_startepilogue
 ; ELF:          ret
 ; DARWIN:       mov.d v8[1], xzr
 ; DARWIN:       mov.d v9[1], xzr

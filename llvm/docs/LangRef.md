@@ -2693,17 +2693,22 @@ fn -> other_fn -> other_fn ; fn is norecurse
       eligible mask registers.
 
     In 32-bit mode, only vector registers 0 to 7 are encodable. A calling
-    convention that preserves an `XMM` register, as Windows x64 does for XMM6
-    to XMM15, leaves the bits above it call-used. With AVX, `"all"` clears
-    those bits and keeps the preserved 128, except in a register whose wider
-    form the exit passes on; other modes leave them. AMX tile
-    registers are never selected. A callee built with wider features can leave
+    convention can preserve only the low 128 bits of a vector register, as
+    Windows x64 does for XMM6 to XMM15. With AVX, only `"all"` requests
+    clearing the upper bits of these registers. An exit that passes on the
+    wider register preserves it. AMX tile registers are never selected.
+    A callee built with wider features can leave
     data in state that is outside the caller's clearing coverage without a
     diagnostic.
 
     Emitted clears remain live through late machine optimizations. Return
     hardening may subsequently reuse a cleared register for the return address
     (X86 LVI) or an authentication check (AArch64 tail calls).
+
+    On AArch64 ELF, Darwin and Windows, a non-streaming function using the C
+    or fast calling convention with FP enabled can preserve D8–D15 while
+    clearing the upper 64 bits of V8–V15. `"all"` selects each eligible upper
+    half independently of the preserved low half.
 
     With machine verification enabled, fixed-width AArch64 ELF checks an
     explicit `"all"` request at ordinary returns through LR, at the signed
