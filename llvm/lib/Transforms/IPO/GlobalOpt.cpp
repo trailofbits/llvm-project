@@ -36,6 +36,7 @@
 #include "llvm/IR/DebugInfoMetadata.h"
 #include "llvm/IR/DerivedTypes.h"
 #include "llvm/IR/Dominators.h"
+#include "llvm/IR/EHPersonalities.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/GlobalAlias.h"
 #include "llvm/IR/GlobalValue.h"
@@ -1720,6 +1721,11 @@ static bool hasChangeableCCImpl(Function *F) {
     return false;
 
   if (F->isVarArg())
+    return false;
+
+  // The target's GNU C++ stack-clearing cleanup requires the C convention.
+  if (F->hasZeroizeStack() && F->hasPersonalityFn() &&
+      classifyEHPersonality(F->getPersonalityFn()) == EHPersonality::GNU_CXX)
     return false;
 
   // FIXME: Change CC for the whole chain of musttail calls when possible.
