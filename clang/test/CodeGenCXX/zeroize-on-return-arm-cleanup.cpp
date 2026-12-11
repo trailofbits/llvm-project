@@ -13,7 +13,7 @@
 // RUN: %{compile} -S -mthumb -DWITH_CATCH -o - | FileCheck %s
 // RUN: not %{compile} -S -DWITH_CATCH -ffixed-r9 -o %t.s 2>&1 \
 // RUN:   | FileCheck %s --check-prefix=REJECT
-// RUN: %{compile} -S -DCATCH_RETURN_ONLY -o - | FileCheck %s --check-prefix=ORDINARY
+// RUN: %{compile} -S -DCATCH_RETURN_ONLY -o - | FileCheck %s --check-prefix=CAUGHT
 
 #ifdef NO_THROW
 extern "C" void action() noexcept;
@@ -80,3 +80,15 @@ extern "C" [[clang::zeroize_on_return]] int protected_cleanup(int value) {
 // ORDINARY: msr APSR_nzcvq,
 // ORDINARY: bx lr
 // ORDINARY-NOT: .Larm_zeroize_
+
+// Returning from the catch still has an ordinary epilogue. Ending the catch
+// can also unwind, so Clang emits a cleanup that uses the EHABI carrier.
+// CAUGHT-LABEL: protected_cleanup:
+// CAUGHT: msr APSR_nzcvq,
+// CAUGHT: bx lr
+// CAUGHT: bl __cxa_begin_catch
+// CAUGHT: bl __cxa_end_catch
+// CAUGHT: msr APSR_nzcvq,
+// CAUGHT-NEXT: bx r12
+// CAUGHT: .Larm_zeroize_carrier_{{[0-9]+}}:
+// CAUGHT: bl __cxa_end_cleanup
