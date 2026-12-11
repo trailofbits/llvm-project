@@ -233,10 +233,7 @@ struct AllocaDerivedValueTracker {
 
 static bool markTails(Function &F, OptimizationRemarkEmitter *ORE,
                       ProfileSummaryInfo *PSI, BlockFrequencyInfo *BFI) {
-  // CodeGen suppresses tail calls in protected functions. Marking a call here
-  // would create a conflicting guaranteed-tail-call request for tailcc or
-  // swifttailcc.
-  if (F.hasZeroizeStack() || F.callsFunctionThatReturnsTwice())
+  if (F.callsFunctionThatReturnsTwice())
     return false;
 
   // The local stack holds all alloca instructions and all byval arguments.
@@ -1067,7 +1064,10 @@ bool TailRecursionEliminator::eliminate(
     OptimizationRemarkEmitter *ORE, DomTreeUpdater &DTU,
     BlockFrequencyInfo *BFI, ProfileSummaryInfo *PSI,
     bool UpdateFunctionEntryCount) {
-  if (F.getFnAttribute("disable-tail-calls").getValueAsBool())
+  // Stack and flags requests need the caller's own epilogue. Do not mark
+  // calls as tail calls or turn already-marked recursive calls into loops.
+  if (F.hasZeroizeStack() || F.hasFnAttribute("zeroize-flags") ||
+      F.getFnAttribute("disable-tail-calls").getValueAsBool())
     return false;
 
   bool MadeChange = false;
