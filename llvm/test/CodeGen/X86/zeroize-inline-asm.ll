@@ -7,6 +7,11 @@
 ; RUN: not llc -mtriple=x86_64-linux-gnu < %t/unrelated-invoke.ll -o /dev/null 2>&1 | FileCheck %s --check-prefix=UNWIND
 ; RUN: not llc -mtriple=x86_64-linux-gnu < %t/terminal.ll -o /dev/null 2>&1 | FileCheck %s --check-prefix=TERMINAL
 
+; RUN: llc -mtriple=x86_64-linux-gnu -mattr=+sahf -O2 -fast-isel=false \
+; RUN:   -verify-machineinstrs < %t/nounwind.ll | FileCheck %s --check-prefix=NOUNWIND
+; RUN: llc -mtriple=x86_64-linux-gnu -mattr=+sahf -O0 -fast-isel -fast-isel-abort=1 \
+; RUN:   -verify-machineinstrs < %t/nounwind.ll | FileCheck %s --check-prefix=NOUNWIND
+
 ;--- valid.ll
 
 ; A tied output remains live and the asm-only GPR and condition code state
@@ -116,6 +121,17 @@ cleanup:
 }
 
 attributes #0 = { "zero-call-used-regs"="all" "zeroize-flags" "zeroize-stack"="used" }
+
+;--- nounwind.ll
+
+; NOUNWIND-LABEL: nounwind_asm:
+; NOUNWIND: sahf
+; NOUNWIND-NEXT: retq
+
+define void @nounwind_asm() "zeroize-flags" {
+  call void asm sideeffect unwind "", ""() nounwind
+  ret void
+}
 
 ;--- terminal.ll
 
