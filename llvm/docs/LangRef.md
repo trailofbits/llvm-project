@@ -2805,8 +2805,8 @@ fn -> other_fn -> other_fn ; fn is norecurse
     With `"zeroize-stack"` and `"zero-call-used-regs"="all"`, GNU C++ DWARF
     cleanup landing pads may also resume through a direct `_Unwind_Resume` call
     using the C calling convention. Cleanup pads may also have typed catches.
-    Exception filters and catch-only pads in functions that resume unwinding are
-    unsupported. This case requires a fixed, fully allocated frame with
+    A catch-only pad must catch all types and reach a resume only through another
+    unwind edge. Exception filters are unsupported. This case requires a fixed, fully allocated frame with
     recoverable eight-byte stack slots for saved GPRs. A dedicated
     frame pointer is restored after switching the final CFA to RSP. The cleanup
     moves the exception pointer to RDI,

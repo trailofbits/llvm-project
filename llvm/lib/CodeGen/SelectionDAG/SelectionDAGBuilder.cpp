@@ -10281,7 +10281,10 @@ public:
       Flags |= InlineAsm::Extra_HasSideEffects;
     if (IA->isAlignStack())
       Flags |= InlineAsm::Extra_IsAlignStack;
-    if (IA->canThrow())
+    const Function &F = *Call.getFunction();
+    const bool ClearsOnExit =
+        F.hasZeroizeStack() || F.hasFnAttribute("zeroize-flags");
+    if (IA->canThrow() && (!ClearsOnExit || !Call.doesNotThrow()))
       Flags |= InlineAsm::Extra_MayUnwind;
     if (Call.isConvergent())
       Flags |= InlineAsm::Extra_IsConvergent;
