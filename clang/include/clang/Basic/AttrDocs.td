@@ -8853,7 +8853,9 @@ calling convention:
   restores the registers and switches to SP-based unwind rules. It then erases
   those slots and keeps the fixed frame allocated at ``_Unwind_Resume``.
   A cleanup can also catch a matching C++ exception and let another exception
-  propagate to the caller.
+  propagate to the caller. In C++ with exceptions enabled, Clang adds a cleanup
+  for potentially throwing calls in eligible protected functions even when
+  there is no source-level destructor to run.
 * On AArch64 LP64 ELF, an ordinary fixed frame can use a compiler-local
   cleanup helper without SVE, SME, return-address signing, a shadow call
   stack, or a Guarded Control Stack.
@@ -8901,9 +8903,8 @@ are outside that frame's clearing request.
 Dynamic or realigned frames, other personalities, other calling conventions,
 basic-block sections, functions reserving X1 or X21, and the other documented
 unsupported AArch64 layouts and instrumentation remain outside the local helper
-protocol. An exception that propagates directly out of a call, including
-``__cxa_end_catch``, can
-bypass both an ordinary return and an explicit cleanup. See the LLVM IR
+protocol. An exception that propagates directly out of a call without a
+cleanup bypasses clearing. See the LLVM IR
 ``zeroize-stack`` and ``zeroize-flags`` documentation for the target limits.
 Register clearing uses the target implementation of ``zero_call_used_regs("all")``.
 Return-value registers and registers preserved by the calling convention are
