@@ -1283,6 +1283,8 @@ void CodeGenFunction::StartFunction(GlobalDecl GD, QualType RetTy,
   EmitStartEHSpec(CurCodeDecl);
 
   PrologueCleanupDepth = EHStack.stable_begin();
+  if (FD && FD->hasAttr<ZeroizeOnReturnAttr>())
+    PushZeroizeUnwindCleanup(*FD);
 
   // Emit OpenMP specific initialization of the device functions.
   if (getLangOpts().OpenMP && CurCodeDecl)
