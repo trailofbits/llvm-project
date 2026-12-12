@@ -479,6 +479,33 @@ void CodeGenFunction::EmitCXXThrowExpr(const CXXThrowExpr *E,
     EmitBlock(createBasicBlock("throw.cont"));
 }
 
+namespace {
+struct ZeroizeUnwindCleanup final : EHScopeStack::Cleanup {
+  void Emit(CodeGenFunction &CGF, Flags) override {
+    // The target clears the frame when the landing pad resumes unwinding.
+    // Keep that exit observable even when no source cleanup runs before it.
+    CGF.Builder.CreateCall(CGF.CGM.getIntrinsic(llvm::Intrinsic::sideeffect));
+  }
+};
+} // namespace
+
+void CodeGenFunction::PushZeroizeUnwindCleanup(const FunctionDecl &FD) {
+  const LangOptions &LO = getLangOpts();
+  const llvm::Triple &Triple = getTarget().getTriple();
+  if (!LO.Exceptions || !LO.CXXExceptions || LO.IgnoreExceptions ||
+      !Triple.isOSBinFormatELF() ||
+      Triple.getArch() != llvm::Triple::x86_64 || Triple.isX32() ||
+      &EHPersonality::get(*this) != &EHPersonality::GNU_CPlusPlus)
+    return;
+
+  const auto *Proto = FD.getType()->getAs<FunctionProtoType>();
+  if (!Proto || Proto->canThrow() != CT_Can ||
+      isDynamicExceptionSpec(Proto->getExceptionSpecType()))
+    return;
+
+  EHStack.pushCleanup<ZeroizeUnwindCleanup>(EHCleanup);
+}
+
 void CodeGenFunction::EmitStartEHSpec(const Decl *D) {
   if (!CGM.getLangOpts().CXXExceptions)
     return;
