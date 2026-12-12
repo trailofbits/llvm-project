@@ -1767,19 +1767,20 @@ void ARMFrameLowering::emitZeroizeStack(MachineBasicBlock &MBB,
                   MCRegister Dst, MCRegister Src) {
     TII.copyPhysReg(B, I, DL, Dst, Src, false);
   };
-  auto Address = [&](MCRegister Dst, int Offset) {
+  auto Address = [&](MCRegister Dst, int Offset, unsigned Flags = 0) {
     if (STI.isThumb1Only())
       emitThumbRegPlusImmediate(MBB, InsertPt, DL, Dst, ARM::SP, Offset, TII,
-                                TRI);
+                                TRI, Flags);
     else if (STI.isThumb()) {
       // Start from a defined base. The different-register form of the helper
       // can use MOVT alone for an offset with a zero low half.
       Copy(MBB, InsertPt, Dst, ARM::SP);
+      std::prev(InsertPt)->setFlags(Flags);
       emitT2RegPlusImmediate(MBB, InsertPt, DL, Dst, Dst, Offset, ARMCC::AL,
-                             ARM::NoRegister, TII);
+                             ARM::NoRegister, TII, Flags);
     } else
       emitARMRegPlusImmediate(MBB, InsertPt, DL, Dst, ARM::SP, Offset,
-                              ARMCC::AL, ARM::NoRegister, TII);
+                              ARMCC::AL, ARM::NoRegister, TII, Flags);
   };
   CFIInstBuilder(MBB, InsertPt, MachineInstr::FrameDestroy)
       .buildDefCFA(ARM::SP, Size);
@@ -1795,7 +1796,10 @@ void ARMFrameLowering::emitZeroizeStack(MachineBasicBlock &MBB,
       return;
     }
     int FI = CSI.getFrameIdx();
-    Address(Ptr, Size + MFI.getObjectOffset(FI));
+    // The restore is part of the epilogue. Nothing reads a restored register
+    // before the exit, and the flag keeps copy propagation from deleting the
+    // Thumb-1 copy as dead.
+    Address(Ptr, Size + MFI.getObjectOffset(FI), MachineInstr::FrameDestroy);
     bool FP = ARM::DPRRegClass.contains(R);
     MCRegister LoadReg =
         STI.isThumb1Only() && !ARM::tGPRRegClass.contains(R) ? Zero : R;
@@ -1810,9 +1814,13 @@ void ARMFrameLowering::emitZeroizeStack(MachineBasicBlock &MBB,
         .addMemOperand(MF.getMachineMemOperand(
             MachinePointerInfo::getFixedStack(MF, FI),
             MachineMemOperand::MOLoad, MFI.getObjectSize(FI),
-            MFI.getObjectAlign(FI)));
+            MFI.getObjectAlign(FI)))
+        .setMIFlag(MachineInstr::FrameDestroy);
     if (LoadReg != R)
-      Copy(MBB, InsertPt, R, LoadReg);
+      BuildMI(MBB, InsertPt, DL, TII.get(ARM::tMOVr), R)
+          .addReg(LoadReg)
+          .add(predOps(ARMCC::AL))
+          .setMIFlag(MachineInstr::FrameDestroy);
     CFIInstBuilder(MBB, InsertPt, MachineInstr::FrameDestroy).buildRestore(R);
   }
   Address(Ptr, 0);
@@ -2409,11 +2417,6 @@ void ARMFrameLowering::emitZeroCallUsedRegs(BitVector RegsToZero,
     // Before v6 the flags-free copy needs a high register on one side, so a
     // low register is cleared directly instead, writing the flags once more.
     // The check above established that the flags are free here.
-    //
-    // TODO: Nothing keeps these copies alive after PEI. Copy propagation run
-    // with the non-default -mcp-use-is-copy-instr treats each tMOVr as a dead
-    // copy and deletes it, leaving the register uncleared. The exit needs a
-    // use of each cleared register to prevent this.
     const bool LowCopyIsLegal = STI.hasV6Ops();
     TII.buildClearRegister(ZeroSrc, MBB, MBBI, DL);
     for (MCRegister Reg : GPRs.set_bits()) {
