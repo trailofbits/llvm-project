@@ -81,6 +81,7 @@ jobs:
             cmake
             llvm
             clang
+            lld
             libc
             third-party
 
@@ -112,7 +113,7 @@ jobs:
             -DCMAKE_C_COMPILER=/usr/bin/clang \
             -DCMAKE_CXX_COMPILER=/usr/bin/clang++ \
             -DPython3_EXECUTABLE=/usr/bin/python3 \
-            -DLLVM_ENABLE_PROJECTS=clang \
+            -DLLVM_ENABLE_PROJECTS='clang;lld' \
             -DLLVM_TARGETS_TO_BUILD=all \
             -DLLVM_ENABLE_ASSERTIONS=ON \
             -DLLVM_ENABLE_LLD=ON \
@@ -150,6 +151,27 @@ jobs:
           set -euo pipefail
           bash .ci/check_zeroization_residue.sh \
             "$PWD/build/bin/clang" artifacts/residue
+
+      - name: Observe native x86-64 implicit C++ cleanup
+        run: |
+          set -euo pipefail
+          source=.ci/zeroization-x86-cleanup
+          output=artifacts/x86-implicit-cleanup
+          mkdir -p "$output"
+          cxx=(build/bin/clang --driver-mode=g++ -std=c++17 -fexceptions
+            -msahf -Wall -Wextra -Werror -mllvm -verify-machineinstrs)
+          for level in O0 O2; do
+            "${cxx[@]}" -"$level" -DCES_FUNCTION=ces_generated_cleanup -DCES_PROTECTED \
+              -c "$source/inner.cpp" -o "$output/$level-protected.o"
+            "${cxx[@]}" -"$level" -DCES_FUNCTION=ces_transparent_unwind \
+              -c "$source/inner.cpp" -o "$output/$level-unprotected.o"
+            "${cxx[@]}" -"$level" -DCES_FUNCTION=ces_residue_control -DCES_EXPLICIT \
+              -c "$source/inner.cpp" -o "$output/$level-control.o"
+            "${cxx[@]}" -"$level" -DCES_HAVE_PROTECTED "$source/driver.cpp" "$source/resume.S" \
+              "$output/$level-protected.o" "$output/$level-unprotected.o" "$output/$level-control.o" \
+              -Wl,--wrap=_Unwind_Resume -o "$output/$level-probe"
+            "$output/$level-probe" | tee "$output/$level.log"
+          done
 
       - name: Observe AArch64 SVE first-fault register state
         run: |
