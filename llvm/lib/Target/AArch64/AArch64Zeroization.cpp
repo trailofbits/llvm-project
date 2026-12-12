@@ -303,11 +303,7 @@ bool llvm::clearsAArch64ExitScratch(const MachineFunction &MF, MCRegister Reg) {
   using namespace ZeroCallUsedRegs;
   const Function &F = MF.getFunction();
   ZeroCallUsedRegsKind Kind = getZeroCallUsedRegsKind(F);
-  // Frame lowering clears nothing in a naked function. The argument-only
-  // modes never select these registers.
-  if (Kind == ZeroCallUsedRegsKind::Skip ||
-      (static_cast<unsigned>(Kind) & ONLY_ARG) ||
-      F.hasFnAttribute(Attribute::Naked))
+  if (Kind == ZeroCallUsedRegsKind::Skip || F.hasFnAttribute(Attribute::Naked))
     return false;
   const MachineRegisterInfo &MRI = MF.getRegInfo();
   if (MRI.isReserved(Reg))
@@ -316,7 +312,16 @@ bool llvm::clearsAArch64ExitScratch(const MachineFunction &MF, MCRegister Reg) {
   for (const MCPhysReg *CSR = MRI.getCalleeSavedRegs(); *CSR; ++CSR)
     if (TRI.regsOverlap(*CSR, Reg))
       return false;
-  return true;
+
+  // Match PEI's argument selection. For example, preserve_nonecc can pass
+  // arguments in X9, but used-arg selects it only if X9 or W9 is live in.
+  if (!(static_cast<unsigned>(Kind) & ONLY_ARG))
+    return true;
+  if (!(static_cast<unsigned>(Kind) & ONLY_USED))
+    return TRI.isArgumentRegister(MF, Reg);
+  return llvm::any_of(MF.front().liveins(), [&](const auto &LI) {
+    return TRI.regsOverlap(Reg, LI.PhysReg);
+  });
 }
 
 bool llvm::shouldVerifyAArch64ZeroizedRegisters(const MachineFunction &MF) {

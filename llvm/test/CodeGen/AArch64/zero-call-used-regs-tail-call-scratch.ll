@@ -158,6 +158,48 @@ define void @kcfi_bti(ptr %target) #1 "branch-target-enforcement" !kcfi_type !1 
   ret void
 }
 
+; X9 is an argument register under preserve_nonecc, even when this function
+; takes only one argument. X17 is not an argument register.
+define preserve_nonecc void @kcfi_bti_all_arg(ptr %target) "branch-target-enforcement" "zero-call-used-regs"="all-gpr-arg" !kcfi_type !1 {
+; CHECK-LABEL: kcfi_bti_all_arg:
+; CHECK: mov x9, #0
+; CHECK: ldur w9, [x16, #-4]
+; CHECK: brk #0x8230
+; CHECK-NEXT: .Ltmp{{[0-9]+}}:
+; CHECK-NEXT: mov x9, xzr
+; CHECK-NEXT: br x16
+  tail call preserve_nonecc void %target() [ "kcfi"(i32 12345678) ]
+  ret void
+}
+
+; The used argument modes select X9 only when it carries an incoming argument.
+; Under preserve_nonecc the 23rd integer argument arrives in X9.
+define preserve_nonecc void @kcfi_bti_used_arg(
+    i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64,
+    i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, ptr %target)
+    "branch-target-enforcement" "zero-call-used-regs"="used-gpr-arg" !kcfi_type !1 {
+; CHECK-LABEL: kcfi_bti_used_arg:
+; CHECK: mov x16, x9
+; CHECK: mov x9, #0
+; CHECK: ldur w9, [x16, #-4]
+; CHECK: brk #0x8230
+; CHECK-NEXT: .Ltmp{{[0-9]+}}:
+; CHECK-NEXT: mov x9, xzr
+; CHECK-NEXT: br x16
+  tail call preserve_nonecc void %target() [ "kcfi"(i32 12345678) ]
+  ret void
+}
+
+define preserve_nonecc void @kcfi_bti_unused_arg(ptr %target) "branch-target-enforcement" "zero-call-used-regs"="used-arg" !kcfi_type !1 {
+; CHECK-LABEL: kcfi_bti_unused_arg:
+; CHECK: ldur w9, [x16, #-4]
+; CHECK: brk #0x8230
+; CHECK-NEXT: .Ltmp{{[0-9]+}}:
+; CHECK-NEXT: br x16
+  tail call preserve_nonecc void %target() [ "kcfi"(i32 12345678) ]
+  ret void
+}
+
 ; The check before an ordinary call is not at an exit.
 define void @kcfi_call(ptr %target) #1 !kcfi_type !1 {
 ; CHECK-LABEL: kcfi_call:

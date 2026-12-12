@@ -1,4 +1,4 @@
-; RUN: llc -mtriple=aarch64-linux-gnu -mattr=+v8.3a -verify-machineinstrs -aarch64-authenticated-lr-check-method=load < %s | FileCheck %s
+; RUN: llc -mtriple=aarch64-linux-gnu -mattr=+v8.3a -verify-machineinstrs -aarch64-authenticated-lr-check-method=load < %s | FileCheck %s --implicit-check-not=OUTLINED_FUNCTION
 ;
 ; An outlined body does not carry the register clearing request of the
 ; functions it came from, and an outlined call separates the clears from the
@@ -7,8 +7,6 @@
 
 declare void @callee()
 declare void @other()
-
-; CHECK-NOT: OUTLINED_FUNCTION
 
 ; CHECK-LABEL: signed_a:
 ; CHECK: autiasp
