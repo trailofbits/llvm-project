@@ -1,4 +1,4 @@
-// REQUIRES: x86-registered-target
+// REQUIRES: x86-registered-target, aarch64-registered-target
 // RUN: %clang_cc1 -triple x86_64-unknown-linux-gnu -fcxx-exceptions -fexceptions \
 // RUN:   -emit-llvm -o - %s | FileCheck %s --check-prefixes=EH,O0
 // RUN: %clang_cc1 -triple x86_64-unknown-linux-gnu -fcxx-exceptions -fexceptions \
@@ -11,6 +11,14 @@
 // RUN: not %clang_cc1 -triple x86_64-unknown-linux-gnu -fcxx-exceptions \
 // RUN:   -fexceptions -DX86_UNSUPPORTED -O2 -S -o /dev/null %s 2>&1 \
 // RUN:   | FileCheck %s --check-prefix=X86-UNSUPPORTED
+// RUN: %clang_cc1 -triple aarch64-unknown-linux-gnu -fcxx-exceptions -fexceptions \
+// RUN:   -O2 -emit-llvm -o - %s | FileCheck %s --check-prefix=EH
+// RUN: %clang_cc1 -triple aarch64-unknown-linux-gnu -fcxx-exceptions -fexceptions \
+// RUN:   -O2 -mllvm -verify-machineinstrs -S -o - %s \
+// RUN:   | FileCheck %s --check-prefix=A64
+// RUN: not %clang_cc1 -triple aarch64-unknown-linux-gnu -fcxx-exceptions \
+// RUN:   -fexceptions -target-feature +reserve-x21 -O2 -S -o /dev/null %s 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=A64-UNSUPPORTED
 
 extern "C" int may_throw();
 extern "C" int cannot_throw() noexcept;
@@ -31,6 +39,17 @@ extern "C" [[clang::zeroize_on_return]] int direct() {
 // X86: callq may_throw
 // X86: mov{{[bwlq]}} $0, {{.*}}(%rsp)
 // X86: callq _Unwind_Resume
+// A64-LABEL: direct:
+// A64: bl may_throw
+// A64: ret
+// A64: stp xzr, xzr,
+// A64: adrp x1, .Lzeroize_resume_[[CONT:[0-9]+]]
+// A64-NEXT: add x1, x1, :lo12:.Lzeroize_resume_[[CONT]]
+// A64: msr NZCV, xzr
+// A64-NEXT: b .Lzeroize_resume_thunk[[HELPER:[0-9]+]]
+// A64: .Lzeroize_resume_thunk[[HELPER]]:
+// A64: bl _Unwind_Resume
+// A64-UNSUPPORTED: error: AArch64 stack clearing does not support
 // NOEH-LABEL: define{{.*}} @direct()
 // NOEH-NOT: personality
 // NOEH: call{{.*}} @may_throw()
