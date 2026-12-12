@@ -685,6 +685,19 @@ bool AArch64RegisterInfo::isArgumentRegister(const MachineFunction &MF,
     report_fatal_error("Unsupported calling convention.");
   case CallingConv::GHC:
     return HasReg(CC_AArch64_GHC_ArgRegs, Reg);
+  case CallingConv::ARM64EC_Thunk_X64:
+    // The generated list omits the four argument slots assigned with
+    // CCAssignToRegWithShadow. Each slot holds an integer or an FP argument.
+    return HasReg(CC_AArch64_Arm64EC_Thunk_ArgRegs, Reg) ||
+           (Reg >= AArch64::X0 && Reg <= AArch64::X3) ||
+           (Reg >= AArch64::W0 && Reg <= AArch64::W3) ||
+           (Reg >= AArch64::H0 && Reg <= AArch64::H3) ||
+           (Reg >= AArch64::S0 && Reg <= AArch64::S3) ||
+           (Reg >= AArch64::D0 && Reg <= AArch64::D3);
+  case CallingConv::ARM64EC_Thunk_Native:
+    // The native thunk passes the destination in X9 and delegates to AAPCS.
+    return HasReg(CC_AArch64_Arm64EC_Thunk_Native_ArgRegs, Reg) ||
+           HasReg(CC_AArch64_AAPCS_ArgRegs, Reg);
   case CallingConv::PreserveNone:
     if (!MF.getFunction().isVarArg())
       return HasReg(CC_AArch64_Preserve_None_ArgRegs, Reg);
@@ -697,6 +710,7 @@ bool AArch64RegisterInfo::isArgumentRegister(const MachineFunction &MF,
   case CallingConv::Swift:
   case CallingConv::SwiftTail:
   case CallingConv::Tail:
+  case CallingConv::GRAAL:
     if (STI.isTargetWindows()) {
       if (IsVarArg)
         return HasReg(CC_AArch64_Win64_VarArg_ArgRegs, Reg);

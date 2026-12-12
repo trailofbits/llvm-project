@@ -15,6 +15,7 @@
 #include "AArch64MachineFunctionInfo.h"
 #include "AArch64PointerAuth.h"
 #include "AArch64Subtarget.h"
+#include "AArch64Zeroization.h"
 #include "MCTargetDesc/AArch64AddressingModes.h"
 #include "MCTargetDesc/AArch64MCLFIRewriter.h"
 #include "MCTargetDesc/AArch64MCTargetDesc.h"
@@ -40,6 +41,7 @@
 #include "llvm/CodeGen/MachineRegisterInfo.h"
 #include "llvm/CodeGen/RegisterScavenging.h"
 #include "llvm/CodeGen/StackMaps.h"
+#include "llvm/CodeGen/TargetFrameLowering.h"
 #include "llvm/CodeGen/TargetRegisterInfo.h"
 #include "llvm/CodeGen/TargetSubtargetInfo.h"
 #include "llvm/IR/DebugInfoMetadata.h"
@@ -202,6 +204,27 @@ static std::optional<unsigned> getLFIInstSizeInBytes(const MachineInstr &MI) {
   return std::nullopt;
 }
 
+/// An upper bound on the size of the scratch register clears that a tail call
+/// emits before its branch. \p ChecksLR is whether it checks the authenticated
+/// return address first.
+static unsigned tailCallScratchClearSize(const MachineInstr &MI,
+                                         const TargetRegisterInfo &TRI,
+                                         bool ChecksLR) {
+  const MachineFunction &MF = *MI.getMF();
+  unsigned Opc = MI.getOpcode();
+  unsigned Size = 0;
+  if (Opc == AArch64::AUTH_TCRETURN || Opc == AArch64::AUTH_TCRETURN_BTI) {
+    // Either register may also hold the discriminator, which stays.
+    for (MCRegister Reg : {AArch64::X16, AArch64::X17})
+      if (!MI.readsRegister(Reg, &TRI) && clearsAArch64ExitScratch(MF, Reg))
+        Size += 4;
+    return Size;
+  }
+  MCRegister Scratch =
+      MI.readsRegister(AArch64::X16, &TRI) ? AArch64::X17 : AArch64::X16;
+  return ChecksLR && clearsAArch64ExitScratch(MF, Scratch) ? 4 : 0;
+}
+
 /// GetInstSize - Return the number of bytes of code the specified
 /// instruction may be.  This returns the maximum number of bytes.
 unsigned AArch64InstrInfo::getInstSizeInBytes(const MachineInstr &MI) const {
@@ -236,11 +259,13 @@ unsigned AArch64InstrInfo::getInstSizeInBytes(const MachineInstr &MI) const {
 
     const auto *MFI = MF->getInfo<AArch64FunctionInfo>();
     if (!MFI->shouldSignReturnAddress(*MF))
-      return NumBytes;
+      return NumBytes + tailCallScratchClearSize(MI, RI, /*ChecksLR=*/false);
 
     auto Method = STI.getAuthenticatedLRCheckMethod(*MF);
     NumBytes += AArch64PAuth::getCheckerSizeInBytes(Method);
-    return NumBytes;
+    return NumBytes +
+           tailCallScratchClearSize(
+               MI, RI, Method != AArch64PAuth::AuthCheckMethod::None);
   }
 
   // Size should be preferably set in
@@ -255,6 +280,16 @@ unsigned AArch64InstrInfo::getInstSizeInBytes(const MachineInstr &MI) const {
     // with fixed constant size but not specified in .td file) is a normal
     // 4-byte insn.
     NumBytes = 4;
+    break;
+  case AArch64::KCFI_CHECK:
+    // Before a tail call the check clears each scratch register that register
+    // clearing selects. It uses X9 in place of a scratch that holds the target.
+    NumBytes = Desc.getSize();
+    if (std::next(MI.getIterator())->isReturn())
+      for (unsigned Reg : {AArch64::X16, AArch64::X17})
+        if (clearsAArch64ExitScratch(
+                *MF, MI.getOperand(0).getReg() == Reg ? AArch64::X9 : Reg))
+          NumBytes += 4;
     break;
   case TargetOpcode::STACKMAP:
     // The upper bound for a stackmap intrinsic is the full length of its shadow
@@ -10881,8 +10916,10 @@ bool AArch64InstrInfo::isFunctionSafeToOutlineFrom(
     MachineFunction &MF, bool OutlineFromLinkOnceODRs) const {
   const Function &F = MF.getFunction();
 
-  // An outlined call can save LR into stack storage after it was cleared.
-  if (F.hasZeroizeStack())
+  // An outlined call can save LR into stack storage after it was cleared, and
+  // an outlined body runs without this function's register clearing request.
+  if (F.hasZeroizeStack() || getZeroCallUsedRegsKind(F) !=
+                                 ZeroCallUsedRegs::ZeroCallUsedRegsKind::Skip)
     return false;
 
   // Can F be deduplicated by the linker? If it can, don't outline from it.

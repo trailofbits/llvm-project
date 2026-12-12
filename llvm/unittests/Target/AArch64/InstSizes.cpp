@@ -2,6 +2,7 @@
 #include "AArch64TargetMachine.h"
 #include "llvm/CodeGen/MIRParser/MIRParser.h"
 #include "llvm/CodeGen/MachineModuleInfo.h"
+#include "llvm/CodeGen/MachineRegisterInfo.h"
 #include "llvm/IR/Module.h"
 #include "llvm/MC/TargetRegistry.h"
 #include "llvm/Support/MemoryBuffer.h"
@@ -123,6 +124,75 @@ TEST(InstSizes, Authenticated) {
             "    \n"
             "    frame-destroy AUTIBSP implicit-def $lr, implicit killed $lr, implicit $sp\n",
             isAuthInst);
+}
+
+// A KCFI check before a tail call clears the scratch registers that register
+// clearing selects. Branch relaxation asks for the size while the check is
+// still bundled with the call.
+TEST(InstSizes, KCFITailCallAfterRegisterClearing) {
+  std::unique_ptr<TargetMachine> TM = createTargetMachine();
+  ASSERT_TRUE(TM);
+  auto [ST, II] = createInstrInfo(TM.get());
+
+  const char *Clears = "    $x16 = MOVZXi 0, 0\n"
+                       "    $x17 = MOVZXi 0, 0\n";
+  const char *Check =
+      "KCFI_CHECK $x0, 12345678, implicit-def $x9, implicit-def $x16, "
+      "implicit-def $x17, implicit-def $nzcv\n";
+  const char *TailCall = "TCRETURNri $x0, 0, csr_aarch64_aapcs, implicit $sp\n";
+  std::string Unbundled =
+      std::string(Clears) + "    " + Check + "    " + TailCall;
+  std::string Bundled =
+      std::string(Clears) +
+      "    BUNDLE implicit-def $x9, implicit-def $x16, implicit-def $x17, "
+      "implicit-def $nzcv, implicit $x0, implicit $sp {\n      " +
+      Check + "      " + TailCall + "    }\n";
+
+  auto ExpectSize = [](unsigned Size, bool Protected) {
+    return [=](AArch64InstrInfo &II, MachineFunction &MF) {
+      if (Protected)
+        MF.getFunction().addFnAttr("zero-call-used-regs", "all-gpr");
+      auto I = std::next(MF.begin()->begin(), 2);
+      EXPECT_EQ(Size, II.getInstSizeInBytes(*I));
+    };
+  };
+
+  // The check is 24 bytes and the tail call 4. Each clear adds 4.
+  runChecks(TM.get(), II.get(), "", Unbundled, ExpectSize(24, false));
+  runChecks(TM.get(), II.get(), "", Unbundled, ExpectSize(32, true));
+  runChecks(TM.get(), II.get(), "", Bundled, ExpectSize(28, false));
+  runChecks(TM.get(), II.get(), "", Bundled, ExpectSize(36, true));
+}
+
+TEST(InstSizes, KCFITailCallWithoutTrackedLiveness) {
+  std::unique_ptr<TargetMachine> TM = createTargetMachine();
+  ASSERT_TRUE(TM);
+  auto [ST, II] = createInstrInfo(TM.get());
+
+  // With the target in X16 the check uses X9 and X17. Without tracked
+  // live-ins, allow for an X9 clear when the convention passes arguments in X9.
+  const char *Body =
+      "    KCFI_CHECK $x16, 12345678, implicit-def $x9, implicit-def $x16, "
+      "implicit-def $x17, implicit-def $nzcv\n"
+      "    TCRETURNrix16x17 $x16, 0, csr_aarch64_noneregs, implicit $sp\n";
+  auto ExpectSize = [](CallingConv::ID CC, StringRef Mode, unsigned Size) {
+    return [=](AArch64InstrInfo &II, MachineFunction &MF) {
+      ASSERT_FALSE(MF.getRegInfo().tracksLiveness());
+      MF.getFunction().setCallingConv(CC);
+      MF.getFunction().addFnAttr("zero-call-used-regs", Mode);
+      EXPECT_EQ(Size, II.getInstSizeInBytes(MF.front().front()));
+    };
+  };
+  runChecks(TM.get(), II.get(), "", Body,
+            ExpectSize(CallingConv::C, "used-arg", 24));
+  runChecks(TM.get(), II.get(), "", Body,
+            ExpectSize(CallingConv::GRAAL, "used-arg", 24));
+  runChecks(TM.get(), II.get(), "", Body,
+            ExpectSize(CallingConv::PreserveNone, "used-gpr-arg", 28));
+  runChecks(TM.get(), II.get(), "", Body,
+            ExpectSize(CallingConv::ARM64EC_Thunk_X64, "used-arg", 28));
+  runChecks(TM.get(), II.get(), "", Body,
+            ExpectSize(CallingConv::ARM64EC_Thunk_Native, "used-gpr-arg", 28));
 }
 
 TEST(InstSizes, STACKMAP) {

@@ -299,6 +299,32 @@ void AArch64FrameLowering::emitZeroizeFlags(
   ClearedRegs.set(AArch64::NZCV);
 }
 
+bool llvm::clearsAArch64ExitScratch(const MachineFunction &MF, MCRegister Reg) {
+  using namespace ZeroCallUsedRegs;
+  const Function &F = MF.getFunction();
+  ZeroCallUsedRegsKind Kind = getZeroCallUsedRegsKind(F);
+  if (Kind == ZeroCallUsedRegsKind::Skip || F.hasFnAttribute(Attribute::Naked))
+    return false;
+  const MachineRegisterInfo &MRI = MF.getRegInfo();
+  if (MRI.isReserved(Reg))
+    return false;
+  const auto &TRI = *MF.getSubtarget().getRegisterInfo();
+  for (const MCPhysReg *CSR = MRI.getCalleeSavedRegs(); *CSR; ++CSR)
+    if (TRI.regsOverlap(*CSR, Reg))
+      return false;
+
+  if (!(static_cast<unsigned>(Kind) & ONLY_ARG))
+    return true;
+  // Match PEI's argument selection when entry live-ins are available.
+  // Without tracked liveness, conservatively include any argument register
+  // the check overwrites, such as X9 under preserve_nonecc.
+  if (!(static_cast<unsigned>(Kind) & ONLY_USED) || !MRI.tracksLiveness())
+    return TRI.isArgumentRegister(MF, Reg);
+  return llvm::any_of(MF.front().liveins(), [&](const auto &LI) {
+    return TRI.regsOverlap(Reg, LI.PhysReg);
+  });
+}
+
 bool llvm::shouldVerifyAArch64ZeroizedRegisters(const MachineFunction &MF) {
   const Function &F = MF.getFunction();
   Attribute Regs = F.getFnAttribute("zero-call-used-regs");
