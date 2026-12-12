@@ -169,8 +169,8 @@ TEST(InstSizes, KCFITailCallWithoutTrackedLiveness) {
   ASSERT_TRUE(TM);
   auto [ST, II] = createInstrInfo(TM.get());
 
-  // With the target in X16 the check uses X9 and X17. Without entry
-  // live-ins, allow for an X9 clear only under preserve_nonecc.
+  // With the target in X16 the check uses X9 and X17. Without tracked
+  // live-ins, allow for an X9 clear when the convention passes arguments in X9.
   const char *Body =
       "    KCFI_CHECK $x16, 12345678, implicit-def $x9, implicit-def $x16, "
       "implicit-def $x17, implicit-def $nzcv\n"
@@ -186,7 +186,13 @@ TEST(InstSizes, KCFITailCallWithoutTrackedLiveness) {
   runChecks(TM.get(), II.get(), "", Body,
             ExpectSize(CallingConv::C, "used-arg", 24));
   runChecks(TM.get(), II.get(), "", Body,
+            ExpectSize(CallingConv::GRAAL, "used-arg", 24));
+  runChecks(TM.get(), II.get(), "", Body,
             ExpectSize(CallingConv::PreserveNone, "used-gpr-arg", 28));
+  runChecks(TM.get(), II.get(), "", Body,
+            ExpectSize(CallingConv::ARM64EC_Thunk_X64, "used-arg", 28));
+  runChecks(TM.get(), II.get(), "", Body,
+            ExpectSize(CallingConv::ARM64EC_Thunk_Native, "used-gpr-arg", 28));
 }
 
 TEST(InstSizes, STACKMAP) {
