@@ -636,6 +636,18 @@ class CleanupEmitter {
     arithmetic(Size > 44 ? ARM::SUBri : ARM::ADDri, ARM::R10, ARM::SP,
                Size > 44 ? Size - 44 : 44 - Size);
   }
+  void wipeCompletedCarrier() {
+    MCSymbol *Done = Ctx.createTempSymbol("cleanup_carrier_done");
+    compare(ARM::R11, 0);
+    branch(Done, ARMCC::EQ);
+    arithmetic(ARM::ANDri, ARM::R10, ARM::R4, 3);
+    compare(ARM::R10, 1); // _US_UNWIND_FRAME_STARTING, including forced unwind.
+    branch(Done, ARMCC::NE);
+    imm(ARM::R10, 0);
+    for (unsigned Offset = 0; Offset != 16; Offset += 4)
+      memory(ARM::STRi12, ARM::R10, ARM::R11, Offset);
+    label(Done);
+  }
   /// The function's personality. Three cases, all ending at Step, which replays
   /// the function's own recipe against the snapshot and then installs R8 as SP:
   ///
@@ -662,6 +674,7 @@ class CleanupEmitter {
     get(4, ARM::R9);
     arithmetic(ARM::BICri, ARM::R10, ARM::R7, 1);
     compareSymbol(ARM::R10, symbol("continuation"));
+    imm(ARM::R11, 0);
     branch(Completed, ARMCC::EQ);
     arithmetic(ARM::ANDri, ARM::R10, ARM::R4, 3);
     compare(ARM::R10, 2); // _US_UNWIND_FRAME_RESUME
@@ -687,6 +700,7 @@ class CleanupEmitter {
     address(ARM::R7, symbol("install"));
     branch(Step);
     label(Completed);
+    mov(ARM::R11, ARM::R9);
     arithmetic(ARM::ADDri, ARM::R8, ARM::R9,
                MF.getFrameInfo().getStackSize() + 16);
     memory(ARM::LDRi12, ARM::R7, ARM::R9, 4);
@@ -700,6 +714,10 @@ class CleanupEmitter {
     set(13, ARM::R10);
     unwindFrame();
     set(13, ARM::R8);
+    // The carrier recipe has consumed the continuation and the original frame
+    // recipe has now installed the caller context. A virtual walk must leave
+    // the record intact for the real unwind.
+    wipeCompletedCarrier();
     imm(ARM::R0, 8); // _URC_CONTINUE_UNWIND
     leave();
     end(Name);
