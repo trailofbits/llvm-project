@@ -313,11 +313,12 @@ bool llvm::clearsAArch64ExitScratch(const MachineFunction &MF, MCRegister Reg) {
     if (TRI.regsOverlap(*CSR, Reg))
       return false;
 
-  // Match PEI's argument selection. For example, preserve_nonecc can pass
-  // arguments in X9, but used-arg selects it only if X9 or W9 is live in.
   if (!(static_cast<unsigned>(Kind) & ONLY_ARG))
     return true;
-  if (!(static_cast<unsigned>(Kind) & ONLY_USED))
+  // Match PEI's argument selection when entry live-ins are available.
+  // Without tracked liveness, conservatively include any argument register
+  // the check overwrites, such as X9 under preserve_nonecc.
+  if (!(static_cast<unsigned>(Kind) & ONLY_USED) || !MRI.tracksLiveness())
     return TRI.isArgumentRegister(MF, Reg);
   return llvm::any_of(MF.front().liveins(), [&](const auto &LI) {
     return TRI.regsOverlap(Reg, LI.PhysReg);

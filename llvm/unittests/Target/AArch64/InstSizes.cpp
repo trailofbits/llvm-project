@@ -2,6 +2,7 @@
 #include "AArch64TargetMachine.h"
 #include "llvm/CodeGen/MIRParser/MIRParser.h"
 #include "llvm/CodeGen/MachineModuleInfo.h"
+#include "llvm/CodeGen/MachineRegisterInfo.h"
 #include "llvm/IR/Module.h"
 #include "llvm/MC/TargetRegistry.h"
 #include "llvm/Support/MemoryBuffer.h"
@@ -161,6 +162,31 @@ TEST(InstSizes, KCFITailCallAfterRegisterClearing) {
   runChecks(TM.get(), II.get(), "", Unbundled, ExpectSize(32, true));
   runChecks(TM.get(), II.get(), "", Bundled, ExpectSize(28, false));
   runChecks(TM.get(), II.get(), "", Bundled, ExpectSize(36, true));
+}
+
+TEST(InstSizes, KCFITailCallWithoutTrackedLiveness) {
+  std::unique_ptr<TargetMachine> TM = createTargetMachine();
+  ASSERT_TRUE(TM);
+  auto [ST, II] = createInstrInfo(TM.get());
+
+  // With the target in X16 the check uses X9 and X17. Without entry
+  // live-ins, allow for an X9 clear only under preserve_nonecc.
+  const char *Body =
+      "    KCFI_CHECK $x16, 12345678, implicit-def $x9, implicit-def $x16, "
+      "implicit-def $x17, implicit-def $nzcv\n"
+      "    TCRETURNrix16x17 $x16, 0, csr_aarch64_noneregs, implicit $sp\n";
+  auto ExpectSize = [](CallingConv::ID CC, StringRef Mode, unsigned Size) {
+    return [=](AArch64InstrInfo &II, MachineFunction &MF) {
+      ASSERT_FALSE(MF.getRegInfo().tracksLiveness());
+      MF.getFunction().setCallingConv(CC);
+      MF.getFunction().addFnAttr("zero-call-used-regs", Mode);
+      EXPECT_EQ(Size, II.getInstSizeInBytes(MF.front().front()));
+    };
+  };
+  runChecks(TM.get(), II.get(), "", Body,
+            ExpectSize(CallingConv::C, "used-arg", 24));
+  runChecks(TM.get(), II.get(), "", Body,
+            ExpectSize(CallingConv::PreserveNone, "used-gpr-arg", 28));
 }
 
 TEST(InstSizes, STACKMAP) {
