@@ -38,6 +38,7 @@
 #include "llvm/Option/OptTable.h"
 #include "llvm/Support/BuryPointer.h"
 #include "llvm/Support/Compiler.h"
+#include "llvm/Support/CrashRecoveryContext.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/IOSandbox.h"
 #include "llvm/Support/ManagedStatic.h"
@@ -75,6 +76,13 @@ static void LLVMErrorHandler(void *UserData, const char *Message,
   // Run the interrupt handlers to make sure any special cleanups get done, in
   // particular that we remove files registered with RemoveFileOnSignal.
   llvm::sys::RunInterruptHandlers();
+
+  // In integrated cc1, Process::Exit goes through the driver's crash recovery
+  // context. Skip the stack dump for usage errors after cleaning up above.
+  if (!GenCrashDiag) {
+    if (auto *CRC = llvm::CrashRecoveryContext::GetCurrent())
+      CRC->DumpStackAndCleanupOnFailure = false;
+  }
 
   // We cannot recover from llvm errors.  When reporting a fatal error, exit
   // with status 70 to generate crash diagnostics.  For BSD systems this is

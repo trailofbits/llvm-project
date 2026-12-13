@@ -1,0 +1,145 @@
+# The split-stack prologue overwrites R11 on x86-64. An argument that arrives
+# in it is lost unless every part the function reads is rewritten first. Each
+# run edits the instructions that write and read the register.
+
+# The base: R11W is rewritten and only R11W is read.
+# RUN: llc -run-pass=prolog-epilog -verify-machineinstrs %s -o /dev/null
+# A read of R11B after a write to R11B.
+# RUN: sed \
+# RUN:   -e 's/\$r11w = MOV16ri 7/$r11b = MOV8ri 7/' \
+# RUN:   -e 's/\$cx = COPY \$r11w/$cl = COPY $r11b/' \
+# RUN:   %s > %t.ok2.mir
+# RUN: llc -run-pass=prolog-epilog -verify-machineinstrs %t.ok2.mir -o /dev/null
+# A write to R11D rewrites all of R11.
+# RUN: sed \
+# RUN:   -e 's/\$r11w = MOV16ri 7/$r11d = MOV32ri 7/' \
+# RUN:   -e 's/\$cx = COPY \$r11w/$rcx = COPY $r11/' \
+# RUN:   %s > %t.ok3.mir
+# RUN: llc -run-pass=prolog-epilog -verify-machineinstrs %t.ok3.mir -o /dev/null
+# Neither a write nor a read.
+# RUN: sed \
+# RUN:   -e '/\$r11w = MOV16ri 7/d' \
+# RUN:   -e '/\$cx = COPY \$r11w/d' \
+# RUN:   %s > %t.ok4.mir
+# RUN: llc -run-pass=prolog-epilog -verify-machineinstrs %t.ok4.mir -o /dev/null
+# An undef read is not a read.
+# RUN: sed \
+# RUN:   -e '/\$r11w = MOV16ri 7/d' \
+# RUN:   -e 's/COPY \$r11w/COPY undef $r11w/' \
+# RUN:   %s > %t.ok5.mir
+# RUN: llc -run-pass=prolog-epilog -verify-machineinstrs %t.ok5.mir -o /dev/null
+# A read after a call has clobbered the register and it was set again.
+# RUN: sed \
+# RUN:   -e '/\$r11w = MOV16ri 7/d' \
+# RUN:   -e '/\$cx = COPY \$r11w/d' \
+# RUN:   -e 's/\$edx = MOV32ri 0/$edx = COPY $r11d/' \
+# RUN:   %s > %t.ok6.mir
+# RUN: llc -run-pass=prolog-epilog -verify-machineinstrs %t.ok6.mir -o /dev/null
+# A 64-bit argument and a write to R11D.
+# RUN: sed \
+# RUN:   -e 's/reg: .\$r11d./reg: "$r11"/' \
+# RUN:   -e 's/liveins: \$r11d, \$r12d/liveins: $r11, $r12d/' \
+# RUN:   -e 's/\$r11w = MOV16ri 7/$r11d = MOV32ri 7/' \
+# RUN:   -e 's/\$cx = COPY \$r11w/$ecx = COPY $r11d/' \
+# RUN:   %s > %t.ok7.mir
+# RUN: llc -run-pass=prolog-epilog -verify-machineinstrs %t.ok7.mir -o /dev/null
+# A read of R11D after a write to R11W reads the upper half of the argument.
+# RUN: sed \
+# RUN:   -e 's/\$cx = COPY \$r11w/$ecx = COPY $r11d/' \
+# RUN:   %s > %t.bad1.mir
+# RUN: not llc -run-pass=prolog-epilog -verify-machineinstrs %t.bad1.mir -o /dev/null 2>&1 \
+# RUN:   | FileCheck %s
+# A read of R11W after a write to R11B reads its second byte.
+# RUN: sed \
+# RUN:   -e 's/\$r11w = MOV16ri 7/$r11b = MOV8ri 7/' \
+# RUN:   %s > %t.bad2.mir
+# RUN: not llc -run-pass=prolog-epilog -verify-machineinstrs %t.bad2.mir -o /dev/null 2>&1 \
+# RUN:   | FileCheck %s
+# No write before the read.
+# RUN: sed \
+# RUN:   -e '/\$r11w = MOV16ri 7/d' \
+# RUN:   %s > %t.bad3.mir
+# RUN: not llc -run-pass=prolog-epilog -verify-machineinstrs %t.bad3.mir -o /dev/null 2>&1 \
+# RUN:   | FileCheck %s
+# A later read of the part that was not rewritten.
+# RUN: sed \
+# RUN:   -e 's/\$esi = MOV32ri 0/$esi = COPY $r11d/' \
+# RUN:   %s > %t.bad4.mir
+# RUN: not llc -run-pass=prolog-epilog -verify-machineinstrs %t.bad4.mir -o /dev/null 2>&1 \
+# RUN:   | FileCheck %s
+# A read in the next block.
+# RUN: sed \
+# RUN:   -e '/\$r11w = MOV16ri 7/d' \
+# RUN:   -e '/\$cx = COPY \$r11w/d' \
+# RUN:   -e '/CALL64pcrel32/d' \
+# RUN:   -e '/\$r11d = MOV32ri 0/d' \
+# RUN:   -e '/ADJCALLSTACK/d' \
+# RUN:   -e 's/^    liveins: \$r12d$/    liveins: $r11d, $r12d/' \
+# RUN:   -e 's/^    \$eax = COPY \$r12d/    $eax = COPY $r11d/' \
+# RUN:   %s > %t.bad5.mir
+# RUN: not llc -run-pass=prolog-epilog -verify-machineinstrs %t.bad5.mir -o /dev/null 2>&1 \
+# RUN:   | FileCheck %s
+# A read in the next block after a partial write.
+# RUN: sed \
+# RUN:   -e '/\$cx = COPY \$r11w/d' \
+# RUN:   -e '/CALL64pcrel32/d' \
+# RUN:   -e '/\$r11d = MOV32ri 0/d' \
+# RUN:   -e '/ADJCALLSTACK/d' \
+# RUN:   -e 's/^    liveins: \$r12d$/    liveins: $r11d, $r12d/' \
+# RUN:   -e 's/^    \$eax = COPY \$r12d/    $eax = COPY $r11d/' \
+# RUN:   %s > %t.bad6.mir
+# RUN: not llc -run-pass=prolog-epilog -verify-machineinstrs %t.bad6.mir -o /dev/null 2>&1 \
+# RUN:   | FileCheck %s
+# A 64-bit argument, a write to R11W and a read of R11D.
+# RUN: sed \
+# RUN:   -e 's/reg: .\$r11d./reg: "$r11"/' \
+# RUN:   -e 's/liveins: \$r11d, \$r12d/liveins: $r11, $r12d/' \
+# RUN:   -e 's/\$cx = COPY \$r11w/$ecx = COPY $r11d/' \
+# RUN:   %s > %t.bad7.mir
+# RUN: not llc -run-pass=prolog-epilog -verify-machineinstrs %t.bad7.mir -o /dev/null 2>&1 \
+# RUN:   | FileCheck %s
+
+# CHECK: LLVM ERROR: Segmented stacks do not support an argument in the scratch register.
+
+--- |
+  target triple = "x86_64-unknown-linux-gnu"
+
+  declare void @use(ptr)
+
+  define preserve_nonecc i32 @f(i32 %a1, i32 %a2, i32 %a3, i32 %a4, i32 %a5, i32 %a6, i32 %a7, i32 %a8, i32 %a9, i32 %a10, i32 %a11) "split-stack" {
+    %buf = alloca [32 x i8]
+    call void @use(ptr %buf)
+    ret i32 %a1
+  }
+...
+---
+name:            f
+tracksRegLiveness: true
+liveins:
+  - { reg: '$r12d' }
+  - { reg: '$r11d' }
+frameInfo:
+  adjustsStack:    true
+  hasCalls:        true
+stack:
+  - { id: 0, name: buf, size: 32, alignment: 1 }
+body:             |
+  bb.0:
+    liveins: $r11d, $r12d
+
+    $r11w = MOV16ri 7
+    $cx = COPY $r11w
+    ADJCALLSTACKDOWN64 0, 0, 0, implicit-def dead $rsp, implicit-def dead $eflags, implicit-def dead $ssp, implicit $rsp, implicit $ssp
+    $esi = MOV32ri 0
+    $rdi = LEA64r %stack.0.buf, 1, $noreg, 0, $noreg
+    CALL64pcrel32 @use, csr_64, implicit $rsp, implicit $ssp, implicit $rdi, implicit-def $rsp, implicit-def $ssp
+    ADJCALLSTACKUP64 0, 0, implicit-def dead $rsp, implicit-def dead $eflags, implicit-def dead $ssp, implicit $rsp, implicit $ssp
+    $r11d = MOV32ri 0
+    $edx = MOV32ri 0
+
+  bb.1:
+    liveins: $r12d
+
+    $eax = COPY $r12d
+    RET 0, $eax
+...
