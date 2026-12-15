@@ -17,7 +17,7 @@
 // RUN:   -O2 -mllvm -verify-machineinstrs -S -o - %s \
 // RUN:   | FileCheck %s --check-prefix=A64
 // RUN: not %clang_cc1 -triple aarch64-unknown-linux-gnu -fcxx-exceptions \
-// RUN:   -fexceptions -target-feature +reserve-x21 -O2 -S -o /dev/null %s 2>&1 \
+// RUN:   -fexceptions -target-feature +reserve-x21 -DDIRECT_ONLY -O2 -S -o /dev/null %s 2>&1 \
 // RUN:   | FileCheck %s --check-prefix=A64-REJECTED
 
 extern "C" int may_throw();
@@ -63,6 +63,8 @@ extern "C" [[clang::zeroize_on_return]] int direct() {
 // NOEH-NOT: landingpad
 // NOEH: ret i32
 
+// Only direct() may trigger the reserved-X21 diagnostic.
+#ifndef DIRECT_ONLY
 extern "C" [[clang::zeroize_on_return]] int indirect(int (*fn)()) {
   volatile int local = 42;
   return fn() + local;
@@ -75,8 +77,9 @@ extern "C" [[clang::zeroize_on_return]] int indirect(int (*fn)()) {
 // EH-NEXT: cleanup
 // EH: call void @llvm.sideeffect()
 // EH: resume { ptr, i32 }
-// This label also ends the range of the direct() checks.
+// These labels end the range of the direct() assembly checks.
 // X86-LABEL: indirect:
+// A64-LABEL: indirect:
 
 extern "C" [[clang::zeroize_on_return]] int nounwind_call() {
   return cannot_throw();
@@ -186,3 +189,4 @@ extern "C" int call_internal() {
 // EH: invoke{{.*}} @may_throw()
 // EH: call void @llvm.sideeffect()
 // EH: resume { ptr, i32 }
+#endif // DIRECT_ONLY
