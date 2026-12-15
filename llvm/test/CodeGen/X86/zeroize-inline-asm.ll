@@ -5,6 +5,10 @@
 ; RUN: not llc -mtriple=x86_64-linux-gnu < %t/sp.ll -o /dev/null 2>&1 | FileCheck %s --check-prefix=SP
 ; RUN: not llc -mtriple=x86_64-linux-gnu < %t/unwind.ll -o /dev/null 2>&1 | FileCheck %s --check-prefix=UNWIND
 ; RUN: not llc -mtriple=x86_64-linux-gnu < %t/unrelated-invoke.ll -o /dev/null 2>&1 | FileCheck %s --check-prefix=UNWIND
+; RUN: not llc -mtriple=x86_64-linux-gnu -O2 < %t/typed-catch.ll -o /dev/null 2>&1 | FileCheck %s --check-prefix=UNWIND
+; RUN: not llc -mtriple=x86_64-linux-gnu -O0 < %t/typed-catch.ll -o /dev/null 2>&1 | FileCheck %s --check-prefix=UNWIND
+; RUN: not llc -mtriple=x86_64-linux-gnu < %t/filter.ll -o /dev/null 2>&1 | FileCheck %s --check-prefix=UNWIND
+; RUN: llc -mtriple=x86_64-linux-gnu -mattr=+sahf -O2 -verify-machineinstrs < %t/catch-all.ll | FileCheck %s --check-prefix=CATCHALL
 ; RUN: not llc -mtriple=x86_64-linux-gnu < %t/terminal.ll -o /dev/null 2>&1 | FileCheck %s --check-prefix=TERMINAL
 
 ; RUN: llc -mtriple=x86_64-linux-gnu -mattr=+sahf -O2 -fast-isel=false \
@@ -118,6 +122,81 @@ normal:
 cleanup:
   %exception = landingpad {ptr, i32} cleanup
   resume {ptr, i32} %exception
+}
+
+attributes #0 = { "zero-call-used-regs"="all" "zeroize-flags" "zeroize-stack"="used" }
+
+;--- typed-catch.ll
+
+; A typed catch has an EH edge, but an exception of another type passes the
+; frame without entering the landing pad.
+
+declare i32 @__gxx_personality_v0(...)
+@_ZTIi = external constant ptr
+
+define i32 @unwind_past_typed_catch(i32 %result) #0 personality ptr @__gxx_personality_v0 {
+  %slot = alloca i32, align 4
+  store volatile i32 42, ptr %slot
+  invoke void asm sideeffect unwind "nop", "~{memory}"()
+      to label %normal unwind label %catch
+
+normal:
+  ret i32 %result
+
+catch:
+  %exception = landingpad {ptr, i32} catch ptr @_ZTIi
+  ret i32 0
+}
+
+attributes #0 = { "zero-call-used-regs"="all" "zeroize-flags" "zeroize-stack"="used" }
+
+;--- filter.ll
+
+declare i32 @__gxx_personality_v0(...)
+@_ZTIi = external constant ptr
+
+define i32 @unwind_past_filter(i32 %result) #0 personality ptr @__gxx_personality_v0 {
+  %slot = alloca i32, align 4
+  store volatile i32 42, ptr %slot
+  invoke void asm sideeffect unwind "nop", "~{memory}"()
+      to label %normal unwind label %filter
+
+normal:
+  ret i32 %result
+
+filter:
+  %exception = landingpad {ptr, i32} filter [1 x ptr] [ptr @_ZTIi]
+  ret i32 0
+}
+
+attributes #0 = { "zero-call-used-regs"="all" "zeroize-flags" "zeroize-stack"="used" }
+
+;--- catch-all.ll
+
+; The C++ personality enters a catch-all for every exception, so the handler
+; leaves through the cleared return.
+; CATCHALL-LABEL: unwind_into_catch_all:
+; CATCHALL: movl $0, -4(%rsp)
+; CATCHALL: sahf
+; CATCHALL: retq
+; CATCHALL: # %catch
+; CATCHALL: jmp
+
+declare i32 @__gxx_personality_v0(...)
+@_ZTIi = external constant ptr
+
+define i32 @unwind_into_catch_all(i32 %result) #0 personality ptr @__gxx_personality_v0 {
+  %slot = alloca i32, align 4
+  store volatile i32 42, ptr %slot
+  invoke void asm sideeffect unwind "nop", "~{memory}"()
+      to label %normal unwind label %catch
+
+normal:
+  ret i32 %result
+
+catch:
+  %exception = landingpad {ptr, i32} catch ptr @_ZTIi catch ptr null
+  ret i32 0
 }
 
 attributes #0 = { "zero-call-used-regs"="all" "zeroize-flags" "zeroize-stack"="used" }

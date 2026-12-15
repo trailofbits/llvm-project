@@ -51,9 +51,11 @@
 #include "llvm/IR/CallingConv.h"
 #include "llvm/IR/DebugInfoMetadata.h"
 #include "llvm/IR/DiagnosticInfo.h"
+#include "llvm/IR/EHPersonalities.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/GlobalValue.h"
 #include "llvm/IR/InlineAsm.h"
+#include "llvm/IR/Instructions.h"
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/RuntimeLibcalls.h"
 #include "llvm/InitializePasses.h"
@@ -1515,7 +1517,12 @@ static bool isUnwindResumeCall(const MachineInstr &MI) {
 /// opaque asm exit. In a block without successors, treat an unclassified
 /// control transfer as an exit; skip instructions that cannot transfer control.
 /// Return null if no in-scope exit is found.
-static MachineInstr *getEnforceableExit(MachineBasicBlock &MBB) {
+///
+/// An inline asm with an empty template emits no instruction and so cannot
+/// leave the function. \p SkipEmptyAsm looks past it for the exit; the default
+/// keeps it as the position of the sequence.
+static MachineInstr *getEnforceableExit(MachineBasicBlock &MBB,
+                                        bool SkipEmptyAsm = false) {
   // Ordinary returns have their own blocks. Catchret still has a successor.
   if (!MBB.succ_empty())
     return nullptr;
@@ -1540,6 +1547,10 @@ static MachineInstr *getEnforceableExit(MachineBasicBlock &MBB) {
     if (!MI.isInlineAsm() && !MI.isCall() && !MI.isTerminator() &&
         !MI.isBranch() && !MI.getDesc().isTrap())
       continue;
+    if (SkipEmptyAsm && MI.isInlineAsm() &&
+        StringRef(MI.getOperand(InlineAsm::MIOp_AsmString).getSymbolName())
+            .empty())
+      continue;
     // A trap or noreturn fallback does not rule out an earlier opaque asm
     // exit. Neither fallback itself requires clearing.
     if (MI.isCall()) {
@@ -1560,6 +1571,29 @@ static MachineInstr *getEnforceableExit(MachineBasicBlock &MBB) {
   return nullptr;
 }
 
+/// Whether every exception unwinding into \p Pad's range enters the pad. A
+/// cleanup clause does that under any landing-pad personality. A catch-all
+/// does under the Itanium C++ personality, which also takes it for foreign
+/// exceptions and forced unwinding. A typed catch or a filter lets other
+/// exceptions pass the frame.
+static bool landsEveryException(const LandingPadInfo &Pad, const Function &F) {
+  const BasicBlock *BB = Pad.LandingPadBlock->getBasicBlock();
+  const LandingPadInst *LP = BB ? BB->getLandingPadInst() : nullptr;
+  if (!LP)
+    return false;
+  if (LP->isCleanup())
+    return true;
+
+  EHPersonality Personality = classifyEHPersonality(F.getPersonalityFn());
+  if (Personality != EHPersonality::GNU_CXX &&
+      Personality != EHPersonality::GNU_CXX_SjLj)
+    return false;
+  for (unsigned I = 0, E = LP->getNumClauses(); I != E; ++I)
+    if (LP->isCatch(I) && LP->getClause(I)->isNullValue())
+      return true;
+  return false;
+}
+
 static bool hasInlineAsmCleanupEdge(const MachineInstr &MI) {
   const MachineBasicBlock &MBB = *MI.getParent();
   const auto FindEHLabel = [](auto Instructions) -> const MCSymbol * {
@@ -1576,12 +1610,14 @@ static bool hasInlineAsmCleanupEdge(const MachineInstr &MI) {
   if (!Begin || !End)
     return false;
 
-  return llvm::any_of(MI.getMF()->getLandingPads(), [&](const LandingPadInfo &Pad) {
+  const MachineFunction &MF = *MI.getMF();
+  return llvm::any_of(MF.getLandingPads(), [&](const LandingPadInfo &Pad) {
     if (!Pad.LandingPadBlock)
       return false;
     auto It = llvm::find(Pad.BeginLabels, Begin);
     return It != Pad.BeginLabels.end() &&
-           Pad.EndLabels[It - Pad.BeginLabels.begin()] == End;
+           Pad.EndLabels[It - Pad.BeginLabels.begin()] == End &&
+           landsEveryException(Pad, MF.getFunction());
   });
 }
 
@@ -1609,7 +1645,8 @@ getInlineAsmBlockClearingConflict(MachineBasicBlock &MBB, Register StackPointer,
       return Conflict;
   }
   if (HasInlineAsm)
-    if (const MachineInstr *Exit = getEnforceableExit(MBB);
+    if (const MachineInstr *Exit =
+            getEnforceableExit(MBB, /*SkipEmptyAsm=*/true);
         Exit && Exit->isInlineAsm())
       return "inline assembly may leave without a compiler-visible exit";
   return {};
