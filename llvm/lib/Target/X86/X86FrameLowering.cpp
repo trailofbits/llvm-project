@@ -32,12 +32,12 @@
 #include "llvm/CodeGen/RegisterScavenging.h"
 #include "llvm/CodeGen/StackZeroization.h"
 #include "llvm/CodeGen/WinEHFuncInfo.h"
-#include "llvm/IR/CFG.h"
 #include "llvm/IR/DataLayout.h"
 #include "llvm/IR/DiagnosticInfo.h"
 #include "llvm/IR/EHPersonalities.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/Instructions.h"
+#include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/Module.h"
 #include "llvm/MC/MCAsmInfo.h"
 #include "llvm/MC/MCObjectFileInfo.h"
@@ -1075,20 +1075,144 @@ static bool isZeroizeTerminateCall(const MachineInstr &MI) {
 
 enum class ZeroizeEHExits { Unsupported, OrdinaryReturns, ExplicitResume };
 
+/// The operand naming the function \p MI calls, or null if the call does not
+/// name one. A direct call names it in the first operand. A call through the
+/// GOT, as -fno-plt emits, names it in the displacement of a RIP-relative
+/// memory operand.
+static const MachineOperand *getZeroizeCallTarget(const MachineInstr &MI) {
+  const MachineOperand &First = MI.getOperand(0);
+  if (First.isGlobal() || First.isSymbol())
+    return &First;
+  if (MI.getOpcode() != X86::CALL64m || !First.isReg() ||
+      First.getReg() != X86::RIP)
+    return nullptr;
+  const MachineOperand &Disp = MI.getOperand(X86::AddrDisp);
+  unsigned Flags = Disp.getTargetFlags();
+  if ((Disp.isGlobal() || Disp.isSymbol()) &&
+      (Flags == X86II::MO_GOTPCREL || Flags == X86II::MO_GOTPCREL_NORELAX))
+    return &Disp;
+  return nullptr;
+}
+
 static bool isZeroizeUnwindTransfer(const MachineInstr &MI) {
   if (!MI.isCall())
     return false;
-  const MachineOperand &Callee = MI.getOperand(0);
+  const MachineOperand *Callee = getZeroizeCallTarget(MI);
   StringRef Name;
-  if (Callee.isGlobal())
-    Name = Callee.getGlobal()->getName();
-  else if (Callee.isSymbol())
-    Name = Callee.getSymbolName();
+  if (Callee && Callee->isGlobal())
+    Name = Callee->getGlobal()->getName();
+  else if (Callee && Callee->isSymbol())
+    Name = Callee->getSymbolName();
   return Name == "_Unwind_Resume" || Name == "__cxa_end_cleanup";
 }
 
+/// The IR pass, SelectionDAG and GlobalISel emit a dedicated failure block
+/// with a single call to the stack protector runtime and an optional trap.
+static bool isZeroizeStackCheckFailure(const MachineBasicBlock &MBB) {
+  const MachineFunction &MF = *MBB.getParent();
+  // An ssp or sspstrong request need not result in a guard.
+  if (!MF.getFrameInfo().hasStackProtectorIndex())
+    return false;
+
+  const MachineInstr *FailureCall = nullptr;
+  for (const MachineInstr &MI : MBB) {
+    if (MI.getDesc().isTrap()) {
+      if (!FailureCall)
+        return false;
+      continue;
+    }
+    if (MI.isTerminator() || MI.isInlineAsm())
+      return false;
+    if (!MI.isCall())
+      continue;
+    // An earlier call could unwind before reaching the failure routine.
+    if (FailureCall)
+      return false;
+    FailureCall = &MI;
+  }
+  if (!FailureCall)
+    return false;
+
+  const MachineOperand *Callee = getZeroizeCallTarget(*FailureCall);
+  if (!Callee || Callee->getOffset())
+    return false;
+  StringRef Name;
+  if (Callee->isGlobal() && !Callee->getGlobal()->hasLocalLinkage())
+    Name = Callee->getGlobal()->getName();
+  else if (Callee->isSymbol())
+    Name = Callee->getSymbolName();
+  else
+    return false;
+
+  const TargetLowering &TLI = *MF.getSubtarget().getTargetLowering();
+  for (RTLIB::Libcall LC :
+       {RTLIB::STACKPROTECTOR_CHECK_FAIL, RTLIB::STACK_SMASH_HANDLER})
+    if (const char *Routine = TLI.getLibcallName(LC))
+      if (Name == Routine)
+        return true;
+  return false;
+}
+
+/// The function \p Call reaches when that is fixed at compile time, looking
+/// through aliases the linker cannot replace.
+static const Function *getZeroizeCalledFunction(const CallBase &Call) {
+  const Value *Callee = Call.getCalledOperand()->stripPointerCasts();
+  while (const auto *Alias = dyn_cast<GlobalAlias>(Callee)) {
+    if (Alias->isInterposable())
+      return nullptr;
+    Callee = Alias->getAliasee()->stripPointerCasts();
+  }
+  return dyn_cast<Function>(Callee);
+}
+
+/// Whether control cannot leave the function through \p MBB, a block without
+/// successors that IR ends in unreachable. That holds when no call in the
+/// block can unwind and the instruction before the unreachable is a trap or a
+/// call that does not return, or when the block makes no call at all. The
+/// generic exit classifier puts the same blocks out of scope. Inline asm may
+/// still leave. A call that can unwind passes the frame whether or not it is
+/// marked noreturn, so a trap after it does not make the block a dead end. A
+/// resume is an exit with its own protocol whatever its declaration says.
+///
+/// IR decides all of this. The machine call does not name the callee once it
+/// goes through the GOT, a register or a retpoline thunk, and a trap the
+/// target adds after a call for unreachable code must not change the answer.
+static bool isZeroizeDeadEnd(const MachineBasicBlock &MBB) {
+  const BasicBlock *BB = MBB.getBasicBlock();
+  if (!BB || !isa<UnreachableInst>(BB->getTerminator()))
+    return false;
+  bool HasCall = false;
+  for (const MachineInstr &MI : MBB) {
+    if (MI.isInlineAsm() || MI.isTerminator() || isZeroizeUnwindTransfer(MI))
+      return false;
+    HasCall |= MI.isCall();
+  }
+
+  const Instruction *Last = BB->getTerminator()->getPrevNode();
+  bool Returns = true;
+  for (const Instruction &I : *BB) {
+    const auto *Call = dyn_cast<CallBase>(&I);
+    if (!Call)
+      continue;
+    const Function *Fn = getZeroizeCalledFunction(*Call);
+    if (Fn && (Fn->getName() == "_Unwind_Resume" ||
+               Fn->getName() == "__cxa_end_cleanup"))
+      return false;
+    if (!Call->doesNotThrow() && !(Fn && Fn->doesNotThrow()))
+      return false;
+    if (Call == Last)
+      Returns = !Call->doesNotReturn() && !(Fn && Fn->doesNotReturn());
+  }
+
+  if (const auto *II = dyn_cast_or_null<IntrinsicInst>(Last))
+    if (II->getIntrinsicID() == Intrinsic::trap ||
+        II->getIntrinsicID() == Intrinsic::ubsantrap)
+      return true;
+  return !HasCall || !Returns;
+}
+
 static ZeroizeEHExits getZeroizeEHExits(const MachineFunction &MF) {
-  ZeroizeEHExits Exits = ZeroizeEHExits::OrdinaryReturns;
+  SmallVector<const MachineBasicBlock *, 8> WorkList;
   for (const MachineBasicBlock &MBB : MF) {
     auto End = llvm::reverse(MBB);
     auto Exit = llvm::find_if(End, [](const MachineInstr &MI) {
@@ -1103,15 +1227,17 @@ static ZeroizeEHExits getZeroizeEHExits(const MachineFunction &MF) {
       return ZeroizeEHExits::Unsupported;
     if (!MBB.succ_empty())
       continue;
-    if (Exit == End.end()) {
-      // The normal successor of a noreturn invoke can be an empty machine
-      // block. Its IR unreachable terminator rules out a normal exit.
-      const BasicBlock *BB = MBB.getBasicBlock();
-      if (MBB.empty() && BB && isa<UnreachableInst>(BB->getTerminator()))
-        continue;
+    // This also covers the normal successor of a noreturn invoke, which can
+    // be an empty machine block.
+    if (isZeroizeDeadEnd(MBB))
+      continue;
+    if (Exit == End.end())
       return ZeroizeEHExits::Unsupported;
-    }
     if (isZeroizeReturn(*Exit))
+      continue;
+    // A failed stack protector check aborts. Without a personality this block
+    // is not examined at all.
+    if (isZeroizeStackCheckFailure(MBB))
       continue;
     // A noexcept catch may terminate if ending the catch throws. There is no
     // return to protect on that branch; unknown transfers remain unsupported.
@@ -1119,35 +1245,30 @@ static ZeroizeEHExits getZeroizeEHExits(const MachineFunction &MF) {
       continue;
     if (!isZeroizeUnwindResume(*Exit))
       return ZeroizeEHExits::Unsupported;
-    Exits = ZeroizeEHExits::ExplicitResume;
+    WorkList.push_back(&MBB);
   }
-  return Exits;
-}
+  if (WorkList.empty())
+    return ZeroizeEHExits::OrdinaryReturns;
 
-static bool canResumeFromCatchWithoutCleanup(const BasicBlock &Pad) {
-  SmallVector<const BasicBlock *, 8> WorkList{&Pad};
-  SmallPtrSet<const BasicBlock *, 8> Visited;
+  // Start at the actual resume calls. Instruction selection can turn an
+  // indirect IR call into a direct call to _Unwind_Resume. Walk back to the
+  // first landing pad on each path. Stop at a cleanup so a catch that
+  // reached it through a new unwind edge remains supported.
+  SmallPtrSet<const MachineBasicBlock *, 8> Visited;
   while (!WorkList.empty()) {
-    const BasicBlock *BB = WorkList.pop_back_val();
-    if (!Visited.insert(BB).second)
+    const MachineBasicBlock *MBB = WorkList.pop_back_val();
+    if (!Visited.insert(MBB).second)
       continue;
-    for (const Instruction &I : *BB) {
-      if (isa<ResumeInst>(I))
-        return true;
-      const auto *Call = dyn_cast<CallBase>(&I);
-      const Function *Callee = Call ? Call->getCalledFunction() : nullptr;
-      if (Callee && Callee->getName() == "_Unwind_Resume")
-        return true;
+    if (MBB->isEHPad()) {
+      const BasicBlock *BB = MBB->getBasicBlock();
+      const LandingPadInst *LP = BB ? BB->getLandingPadInst() : nullptr;
+      if (!LP || !LP->isCleanup())
+        return ZeroizeEHExits::Unsupported;
+      continue;
     }
-
-    // A throwing call in the catch can start a distinct cleanup. Only
-    // ordinary edges can continue handling the original exception here.
-    if (const auto *Invoke = dyn_cast<InvokeInst>(BB->getTerminator()))
-      WorkList.push_back(Invoke->getNormalDest());
-    else
-      llvm::append_range(WorkList, successors(BB));
+    llvm::append_range(WorkList, MBB->predecessors());
   }
-  return false;
+  return ZeroizeEHExits::ExplicitResume;
 }
 
 static bool hasSupportedZeroizeExits(const MachineFunction &MF) {
@@ -1196,8 +1317,7 @@ static bool hasSupportedZeroizeExits(const MachineFunction &MF) {
       continue;
     }
     unsigned Clauses = LP->getNumClauses();
-    if (!Clauses || !LP->getClause(Clauses - 1)->isNullValue() ||
-        canResumeFromCatchWithoutCleanup(BB))
+    if (!Clauses || !LP->getClause(Clauses - 1)->isNullValue())
       return false;
   }
   return HasCleanup;
