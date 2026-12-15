@@ -10,7 +10,7 @@
 // RUN:   | FileCheck %s --check-prefix=NOEH
 // RUN: not %clang_cc1 -triple x86_64-unknown-linux-gnu -fcxx-exceptions \
 // RUN:   -fexceptions -DX86_UNSUPPORTED -O2 -S -o /dev/null %s 2>&1 \
-// RUN:   | FileCheck %s --check-prefix=X86-UNSUPPORTED
+// RUN:   | FileCheck %s --check-prefix=X86-REJECTED
 
 extern "C" int may_throw();
 extern "C" int cannot_throw() noexcept;
@@ -27,9 +27,16 @@ extern "C" [[clang::zeroize_on_return]] int direct() {
 // EH-NEXT: cleanup
 // EH: call void @llvm.sideeffect()
 // EH: resume { ptr, i32 }
+// The landing pad follows the ordinary return, so a store matched after retq
+// is the exceptional path's own.
 // X86-LABEL: direct:
 // X86: callq may_throw
-// X86: mov{{[bwlq]}} $0, {{.*}}(%rsp)
+// X86: movq $0, (%rsp)
+// X86: retq
+// X86: movq %rax, %rdi
+// X86: movq $0, (%rsp)
+// X86-NOT: %rsp
+// X86-NOT: {{%[er]?dil?}}
 // X86: callq _Unwind_Resume
 // NOEH-LABEL: define{{.*}} @direct()
 // NOEH-NOT: personality
@@ -49,6 +56,8 @@ extern "C" [[clang::zeroize_on_return]] int indirect(int (*fn)()) {
 // EH-NEXT: cleanup
 // EH: call void @llvm.sideeffect()
 // EH: resume { ptr, i32 }
+// This label also ends the range of the direct() checks.
+// X86-LABEL: indirect:
 
 extern "C" [[clang::zeroize_on_return]] int nounwind_call() {
   return cannot_throw();
@@ -91,8 +100,15 @@ extern "C" [[clang::zeroize_on_return]] int typed_catch() {
 // O0: call{{.*}} @llvm.sideeffect()
 // O0: resume { ptr, i32 }
 // X86-LABEL: typed_catch:
+// X86: movq $0, (%rsp)
+// X86: retq
 // X86: callq __cxa_rethrow
-// X86: mov{{[bwlq]}} $0, {{.*}}(%rsp)
+// X86: callq __cxa_end_catch
+// X86: movq $0, (%rsp)
+// X86-NEXT: movq $0, 8(%rsp)
+// X86-NEXT: movq $0, 16(%rsp)
+// X86-NOT: %rsp
+// X86-NOT: {{%[er]?dil?}}
 // X86: callq _Unwind_Resume
 
 extern "C" [[clang::zeroize_on_return]] int catch_all() {
@@ -104,9 +120,21 @@ extern "C" [[clang::zeroize_on_return]] int catch_all() {
   }
 }
 
+// The handler returns through the cleared epilogue. An exception thrown
+// while ending the catch resumes through a cleared frame.
 // X86-LABEL: catch_all:
+// X86: movq $0, (%rsp)
+// X86-NEXT: movq $0, 8(%rsp)
+// X86-NEXT: movq $0, 16(%rsp)
+// X86: retq
 // X86: callq __cxa_begin_catch
 // X86: callq __cxa_end_catch
+// X86: jmp
+// X86: movq $0, (%rsp)
+// X86-NEXT: movq $0, 8(%rsp)
+// X86-NEXT: movq $0, 16(%rsp)
+// X86-NOT: %rsp
+// X86-NOT: {{%[er]?dil?}}
 // X86: callq _Unwind_Resume
 #endif
 
@@ -118,7 +146,7 @@ extern "C" [[clang::zeroize_on_return]] int realigned_frame() {
   return may_throw();
 }
 
-// X86-UNSUPPORTED: error: X86 stack clearing does not support this frame
+// X86-REJECTED: error: X86 stack clearing does not support this frame
 #endif
 
 [[clang::zeroize_on_return, clang::noinline]] static int internal_cleanup() {
@@ -130,6 +158,8 @@ extern "C" int call_internal() {
   return internal_cleanup();
 }
 
+// This label also ends the range of the catch_all() checks.
+// X86-LABEL: call_internal:
 // EH-LABEL: define{{.*}} @call_internal()
 // EH: call{{.*}} @_ZL16internal_cleanupv()
 // EH-LABEL: define internal {{(noundef )?}}i32 @_ZL16internal_cleanupv()

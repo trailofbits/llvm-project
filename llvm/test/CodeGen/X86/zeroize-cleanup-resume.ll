@@ -58,6 +58,45 @@
 ; SAVED-NOT: %rsp
 ; SAVED: callq _Unwind_Resume
 
+; A throwing call in a catch-all handler unwinds into a distinct cleanup. The
+; handler's ordinary return and the cleanup's resume both clear the frame.
+; CHECK-LABEL: mixed_catch_resume:
+; CHECK: callq __cxa_begin_catch
+; CHECK: callq handler_may_throw
+; CHECK: callq __cxa_end_catch
+; CHECK: movq $0, (%rsp)
+; CHECK-NEXT: movq $0, 8(%rsp)
+; CHECK-NEXT: movq $0, 16(%rsp)
+; CHECK: sahf
+; CHECK: retq
+; CHECK: # %outer_cleanup
+; CHECK: callq __cxa_end_catch
+; CHECK: movq 8(%rsp), %rdi
+; CHECK-NEXT: movq $0, (%rsp)
+; CHECK-NEXT: movq $0, 8(%rsp)
+; CHECK-NEXT: movq $0, 16(%rsp)
+; CHECK-NOT: %rdi
+; CHECK-NOT: %rsp
+; CHECK: testl %eax, %eax
+; CHECK-NEXT: sahf
+; CHECK-NEXT: callq _Unwind_Resume
+
+; SAVED-LABEL: mixed_catch_resume:
+; SAVED: callq __cxa_begin_catch
+; SAVED: callq handler_may_throw
+; SAVED: # %outer_cleanup
+; SAVED: callq __cxa_end_catch
+; SAVED-NEXT: movq %rbx, %rdi
+; SAVED-NEXT: movq (%rsp), %rbx
+; SAVED-NEXT: .cfi_restore %rbx
+; SAVED-NEXT: movq $0, (%rsp)
+; SAVED-NOT: .cfi_
+; SAVED-NOT: %rdi
+; SAVED-NOT: %rsp
+; SAVED: testl %eax, %eax
+; SAVED-NEXT: sahf
+; SAVED-NEXT: callq _Unwind_Resume
+
 declare i32 @__gxx_personality_v0(...)
 declare void @may_throw()
 declare void @clean()
@@ -71,4 +110,26 @@ cleanup:
   %exception = landingpad {ptr, i32} cleanup
   call void @clean()
   resume {ptr, i32} %exception
+}
+
+declare ptr @__cxa_begin_catch(ptr) nounwind
+declare void @handler_may_throw()
+declare void @__cxa_end_catch()
+define i32 @mixed_catch_resume(i32 %result) uwtable "zero-call-used-regs"="all" "zeroize-stack"="used" "zeroize-flags" personality ptr @__gxx_personality_v0 {
+entry:
+  invoke void @may_throw() to label %normal unwind label %catch
+normal:
+  ret i32 %result
+catch:
+  %exception = landingpad {ptr, i32} catch ptr null
+  %object = extractvalue {ptr, i32} %exception, 0
+  %caught = call ptr @__cxa_begin_catch(ptr %object)
+  invoke void @handler_may_throw() to label %handled unwind label %outer_cleanup
+handled:
+  call void @__cxa_end_catch()
+  ret i32 37
+outer_cleanup:
+  %outer_exception = landingpad {ptr, i32} cleanup
+  call void @__cxa_end_catch()
+  resume {ptr, i32} %outer_exception
 }
