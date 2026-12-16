@@ -2631,7 +2631,7 @@ public:
   void EmitEndEHSpec(const Decl *D);
 
   /// Push the outer cleanup used to erase a protected frame during unwinding.
-  void PushZeroizeUnwindCleanup(const FunctionDecl &FD);
+  void PushZeroizeUnwindCleanup(GlobalDecl GD);
 
   /// getTerminateLandingPad - Return a landing pad that just calls terminate.
   llvm::BasicBlock *getTerminateLandingPad();

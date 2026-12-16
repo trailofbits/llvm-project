@@ -4,6 +4,23 @@
 ; RUN:   -stop-after=prolog-epilog < %s | FileCheck %s --check-prefix=MIR
 ; RUN: llc -mtriple=thumbv7-linux-gnueabihf -mattr=+neon -verify-machineinstrs \
 ; RUN:   -stop-after=prolog-epilog < %s | FileCheck %s --check-prefix=MIR
+; The carrier traps after the runtime call. PEI consumes at most one
+; matching trap when replacing the original call with a barrier branch.
+; RUN: llc -mtriple=armv7-linux-gnueabihf -mattr=+neon -trap-unreachable \
+; RUN:   -verify-machineinstrs -stop-after=prolog-epilog < %s | FileCheck %s --check-prefix=MIR --implicit-check-not=TRAP
+; RUN: llc -mtriple=thumbv7-linux-gnueabihf -mattr=+neon -trap-unreachable \
+; RUN:   -verify-machineinstrs -stop-after=prolog-epilog < %s | FileCheck %s --check-prefix=MIR --implicit-check-not=TRAP
+; RUN: llc -mtriple=armv7-linux-gnueabihf -mattr=+neon -trap-unreachable \
+; RUN:   -save-temp-labels -stop-before=prolog-epilog %s -o %t-trap.mir
+; RUN: sed 's/TRAP$/HINT 0, 14, $noreg/' %t-trap.mir > %t-continuation.mir
+; RUN: not llc -start-before=prolog-epilog %t-continuation.mir -o /dev/null 2>&1 | FileCheck %s --check-prefix=ERROR
+; RUN: sed '/TRAP$/p' %t-trap.mir > %t-duplicate.mir
+; RUN: not llc -start-before=prolog-epilog %t-duplicate.mir -o /dev/null 2>&1 | FileCheck %s --check-prefix=ERROR
+; Stop after PEI so the deliberately invalid Thumb instruction never reaches
+; the ARM assembly printer.
+; RUN: sed 's/TRAP$/tTRAP/' %t-trap.mir > %t-wrong-mode.mir
+; RUN: not llc -start-before=prolog-epilog -stop-after=prolog-epilog \
+; RUN:   %t-wrong-mode.mir -o /dev/null 2>&1 | FileCheck %s --check-prefix=ERROR
 ; A core with a return-address predictor selects the call that does not return
 ; as "mov lr, pc; b" in ARM mode. That form is the same exit.
 ; RUN: llc -mtriple=armv7-linux-gnueabihf -mattr=+neon -mcpu=cortex-a9 \
@@ -156,6 +173,7 @@ attributes #0 = { "zeroize-stack"="used" "zero-call-used-regs"="all-gpr" "zeroiz
 ; CHECK: str r1, [sp, #12]
 ; CHECK: mov r4, sp
 ; CHECK: bl __cxa_end_cleanup
+; CHECK-NEXT: udf #0
 ; CHECK: .personality .Larm_zeroize_helper_personality_0
 ; CHECK: .Larm_zeroize_personality_0:
 ; CHECK: .save {r4, r5, r6, r7, r8, r9, r10, r11, lr}

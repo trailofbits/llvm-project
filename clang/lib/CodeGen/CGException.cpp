@@ -25,8 +25,9 @@
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/Intrinsics.h"
 #include "llvm/IR/IntrinsicsWebAssembly.h"
+#include "llvm/MC/MCSubtargetInfo.h"
+#include "llvm/MC/TargetRegistry.h"
 #include "llvm/Support/SaveAndRestore.h"
-#include "llvm/TargetParser/ARMTargetParser.h"
 
 using namespace clang;
 using namespace CodeGen;
@@ -480,20 +481,30 @@ void CodeGenFunction::EmitCXXThrowExpr(const CXXThrowExpr *E,
     EmitBlock(createBasicBlock("throw.cont"));
 }
 
-static bool hasZeroizeEHABITarget(const TargetInfo &Target,
-                                 const CodeGenOptions &CodeGenOpts) {
-  const llvm::Triple &Triple = Target.getTriple();
-  if (!Triple.isTargetEHABICompatible() || CodeGenOpts.hasDWARFExceptions())
+bool CodeGenModule::hasZeroizeEHABITarget(GlobalDecl GD) {
+  const llvm::Triple &Triple = getTriple();
+  if (!Triple.isTargetEHABICompatible() ||
+      getCodeGenOpts().hasDWARFExceptions())
     return false;
 
-  llvm::ARM::ArchKind Arch = llvm::ARM::parseCPUArch(Target.getTargetOpts().CPU);
-  if (Arch == llvm::ARM::ArchKind::INVALID)
-    Arch = llvm::ARM::parseArch(Triple.getArchName());
-  StringRef ArchName = llvm::ARM::getArchName(Arch);
-  llvm::ARM::ProfileKind Profile = llvm::ARM::parseArchProfile(ArchName);
-  return (Profile == llvm::ARM::ProfileKind::A ||
-          Profile == llvm::ARM::ProfileKind::R) &&
-         llvm::ARM::parseArchVersion(ArchName) >= 7;
+  // Use the same attributes as the definition, even if an earlier declaration
+  // created the IR function before we saw its target attribute.
+  llvm::AttrBuilder Attrs(getLLVMContext());
+  GetCPUAndFeaturesAttributes(GD, Attrs);
+  StringRef CPU = Attrs.getAttribute("target-cpu").getValueAsString();
+  StringRef FS = Attrs.getAttribute("target-features").getValueAsString();
+
+  // Resolve CPU defaults and transitive feature dependencies just as the ARM
+  // backend does. The presence of an architecture name alone is insufficient.
+  std::string Error;
+  const llvm::Target *Target =
+      llvm::TargetRegistry::lookupTarget(Triple, Error);
+  std::unique_ptr<llvm::MCSubtargetInfo> STI(
+      Target ? Target->createMCSubtargetInfo(Triple, CPU, FS) : nullptr);
+
+  // IR-only tools may lack ARM MC support. Preserve the cleanup in that case
+  // so the eventual backend can validate the exit.
+  return !STI || STI->checkFeatures("+v7,-mclass");
 }
 
 namespace {
@@ -506,24 +517,29 @@ struct ZeroizeUnwindCleanup final : EHScopeStack::Cleanup {
 };
 } // namespace
 
-void CodeGenFunction::PushZeroizeUnwindCleanup(const FunctionDecl &FD) {
+void CodeGenFunction::PushZeroizeUnwindCleanup(GlobalDecl GD) {
   const LangOptions &LO = getLangOpts();
   const llvm::Triple &Triple = getTarget().getTriple();
   const bool IsX86LP64 =
       Triple.getArch() == llvm::Triple::x86_64 && !Triple.isX32();
   if (!LO.Exceptions || !LO.CXXExceptions || LO.IgnoreExceptions ||
       !Triple.isOSBinFormatELF() ||
-      !(IsX86LP64 || Triple.isAArch64(64) ||
-        hasZeroizeEHABITarget(getTarget(), CGM.getCodeGenOpts())) ||
       &EHPersonality::get(*this) != &EHPersonality::GNU_CPlusPlus)
     return;
 
-  const auto *Proto = FD.getType()->getAs<FunctionProtoType>();
+  const auto *FD = cast<FunctionDecl>(GD.getDecl());
+  const auto *Proto = FD->getType()->getAs<FunctionProtoType>();
   if (!Proto || Proto->canThrow() != CT_Can ||
       isDynamicExceptionSpec(Proto->getExceptionSpecType()))
     return;
 
-  EHStack.pushCleanup<ZeroizeUnwindCleanup>(EHCleanup);
+  // The ARM cleanup protocol covers LLVM's C convention only. Clang names
+  // another one for a pcs attribute, and for every function when the ABI is
+  // not the default for the triple.
+  if (IsX86LP64 || Triple.isAArch64(64) ||
+      (CurFn->getCallingConv() == llvm::CallingConv::C &&
+       CGM.hasZeroizeEHABITarget(GD)))
+    EHStack.pushCleanup<ZeroizeUnwindCleanup>(EHCleanup);
 }
 
 void CodeGenFunction::EmitStartEHSpec(const Decl *D) {
