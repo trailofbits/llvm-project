@@ -16,6 +16,13 @@
 // RUN: %clang_cc1 -triple aarch64-unknown-linux-gnu -fcxx-exceptions -fexceptions \
 // RUN:   -O2 -mllvm -verify-machineinstrs -S -o - %s \
 // RUN:   | FileCheck %s --check-prefix=A64
+// RUN: %clang --target=aarch64-linux-gnu -fexceptions -fasynchronous-unwind-tables \
+// RUN:   -O2 -mllvm -trap-unreachable -mllvm -verify-machineinstrs -S -o - %s \
+// RUN:   | FileCheck %s --check-prefixes=A64,TRAP
+// RUN: %clang --target=aarch64-linux-gnu -march=armv9-a -fexceptions -O2 \
+// RUN:   -mllvm -verify-machineinstrs -S -o - %s | FileCheck %s --check-prefixes=A64,SVE
+// RUN: %clang --target=aarch64-linux-gnu -march=armv8-a+sme -fexceptions -O2 \
+// RUN:   -mllvm -verify-machineinstrs -S -o - %s | FileCheck %s --check-prefix=A64
 // RUN: not %clang_cc1 -triple aarch64-unknown-linux-gnu -fcxx-exceptions \
 // RUN:   -fexceptions -target-feature +reserve-x21 -DDIRECT_ONLY -O2 -S -o /dev/null %s 2>&1 \
 // RUN:   | FileCheck %s --check-prefix=A64-REJECTED
@@ -52,8 +59,11 @@ extern "C" [[clang::zeroize_on_return]] int direct() {
 // A64: stp xzr, xzr,
 // A64: adrp x1, .Lzeroize_resume_[[CONT:[0-9]+]]
 // A64-NEXT: add x1, x1, :lo12:.Lzeroize_resume_[[CONT]]
+// SVE: pfalse [[PRED:p[0-9]+]].b
+// SVE: wrffr [[PRED]].b
 // A64: msr NZCV, xzr
 // A64-NEXT: b .Lzeroize_resume_thunk[[HELPER:[0-9]+]]
+// TRAP-NEXT: brk #{{(0x)?}}1
 // A64: .Lzeroize_resume_thunk[[HELPER]]:
 // A64: bl _Unwind_Resume
 // A64-REJECTED: error: AArch64 stack clearing does not support
@@ -132,6 +142,15 @@ extern "C" [[clang::zeroize_on_return]] int typed_catch() {
 // X86-NOT: %rsp
 // X86-NOT: {{%[er]?dil?}}
 // X86: callq _Unwind_Resume
+// The rethrow and the resume need separate traps because their CFI differs.
+// TRAP-LABEL: typed_catch:
+// TRAP: bl __cxa_rethrow
+// TRAP: brk #{{(0x)?}}1
+// TRAP: stp xzr, xzr,
+// TRAP: msr NZCV, xzr
+// TRAP-NEXT: b .Lzeroize_resume_thunk
+// TRAP-NEXT: brk #{{(0x)?}}1
+// TRAP: bl _Unwind_Resume
 
 extern "C" [[clang::zeroize_on_return]] int catch_all() {
   volatile int local = 42;
@@ -145,6 +164,7 @@ extern "C" [[clang::zeroize_on_return]] int catch_all() {
 // The handler returns through the cleared epilogue. An exception thrown
 // while ending the catch resumes through a cleared frame.
 // X86-LABEL: catch_all:
+// TRAP-LABEL: catch_all:
 // X86: movq $0, (%rsp)
 // X86-NEXT: movq $0, 8(%rsp)
 // X86-NEXT: movq $0, 16(%rsp)

@@ -165,6 +165,10 @@ public:
 
   bool requiresSaveVG(const MachineFunction &MF) const;
 
+  /// Conservatively check for an SVE calling convention or scalable stack
+  /// storage, even before callee-saves and object offsets are determined.
+  bool isLikelyToHaveSVEStack(const MachineFunction &MF) const;
+
   /// Returns the size of the entire ZPR stackframe (calleesaves + spills).
   StackOffset getZPRStackSize(const MachineFunction &MF) const;
 

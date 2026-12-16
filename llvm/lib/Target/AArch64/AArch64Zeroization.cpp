@@ -117,9 +117,18 @@ static bool isTerminalCXXResume(const MachineInstr &MI) {
       !Resume->getReturnType()->isVoidTy() || Resume->arg_size() != 1 ||
       !Resume->getArg(0)->getType()->isPointerTy())
     return false;
-  return llvm::all_of(
-      make_range(std::next(MI.getIterator()), MI.getParent()->instr_end()),
-      [](const MachineInstr &I) { return I.isMetaInstruction(); });
+  // -trap-unreachable can leave a single BRK #1 after the noreturn call.
+  bool SawTrap = false;
+  for (const MachineInstr &I :
+       make_range(std::next(MI.getIterator()), MI.getParent()->instr_end())) {
+    if (I.isMetaInstruction())
+      continue;
+    if (SawTrap || I.getOpcode() != AArch64::BRK || !I.getOperand(0).isImm() ||
+        I.getOperand(0).getImm() != 1)
+      return false;
+    SawTrap = true;
+  }
+  return true;
 }
 
 bool llvm::isAArch64ZeroizeShadowResume(const MachineInstr &MI) {
@@ -392,9 +401,15 @@ static bool hasCarrierResumeProtocol(const MachineFunction &MF) {
   const Function &F = MF.getFunction();
   const auto &STI = MF.getSubtarget<AArch64Subtarget>();
   const auto &AFI = *MF.getInfo<AArch64FunctionInfo>();
+  // The continuation and thunk describe the original CFA with a constant
+  // offset. SVE and SME targets can still use a fixed frame under base AAPCS64.
+  if (STI.getFrameLowering()->isLikelyToHaveSVEStack(MF))
+    return false;
+  // Also cover modes forced by the subtarget without SME function attributes.
+  if (STI.isStreaming() || STI.isStreamingCompatible())
+    return false;
   return F.getCallingConv() == CallingConv::C && !STI.isXRegisterReserved(1) &&
-         !STI.isXRegisterReserved(21) && !STI.hasSVE() && !STI.hasSME() &&
-         !AFI.shouldSignReturnAddress(MF) &&
+         !STI.isXRegisterReserved(21) && !AFI.shouldSignReturnAddress(MF) &&
          !F.hasFnAttribute(Attribute::ShadowCallStack) &&
          !mayUseBBSections(MF) &&
          // The thunk reports a continuation that no call pushed onto the
@@ -665,7 +680,13 @@ class AArch64StackClearEmitter {
   }
 
   void finish(MachineBasicBlock &Tail, bool Loop) {
-    if (!UnwindResume) {
+    if (UnwindResume) {
+      // Keep the resume block terminal. Sharing its trap with a rethrow
+      // would merge the restored caller state with a live frame.
+      for (MachineInstr &I : make_range(std::next(InsertPt), Tail.end()))
+        if (I.getOpcode() == AArch64::BRK)
+          I.setFlag(MachineInstr::NoMerge);
+    } else {
       emitFrameOffset(Tail, InsertPt, DL, AArch64::SP, Ptr, {}, &TII,
                       MachineInstr::FrameDestroy);
       if (EmitUnwindCFI)
