@@ -39,3 +39,32 @@ define void @signed_with_pc() "branch-protection-pauth-lr" "sign-return-address"
 define void @streaming() "aarch64_pstate_sm_enabled" "zeroize-stack"="used" "zeroize-flags" {
   ret void
 }
+
+declare i32 @__gxx_personality_v0(...)
+declare void @action(ptr)
+declare void @llvm.sideeffect()
+
+; The cleanup helper needs a constant CFA offset even with the base PCS.
+; CHECK: error: {{.*}}in function scalable_cleanup {{.*}}AArch64 stack clearing does not support
+define void @scalable_cleanup() "zeroize-stack"="used" personality ptr @__gxx_personality_v0 {
+  %slot = alloca <vscale x 4 x i32>, align 16
+  invoke void @action(ptr %slot) to label %normal unwind label %cleanup
+normal:
+  ret void
+cleanup:
+  %exception = landingpad {ptr, i32} cleanup
+  call void @llvm.sideeffect()
+  resume {ptr, i32} %exception
+}
+
+; A scalable argument selects the SVE PCS even with the IR C calling convention.
+; CHECK: error: {{.*}}in function sve_pcs_cleanup {{.*}}AArch64 stack clearing does not support
+define void @sve_pcs_cleanup(<vscale x 4 x i32> %arg) "zeroize-stack"="used" personality ptr @__gxx_personality_v0 {
+  invoke void @action(ptr null) to label %normal unwind label %cleanup
+normal:
+  ret void
+cleanup:
+  %exception = landingpad {ptr, i32} cleanup
+  call void @llvm.sideeffect()
+  resume {ptr, i32} %exception
+}

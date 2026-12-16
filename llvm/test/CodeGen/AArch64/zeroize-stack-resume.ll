@@ -8,7 +8,9 @@
 ; RUN: echo 'define ptr @user() { ret ptr @.Lzeroize_resume_0 }' >> %t-name.ll
 ; RUN: llc -mtriple=aarch64-unknown-linux-gnu -verify-machineinstrs %t-name.ll -o /dev/null
 ; RUN: llc -mtriple=aarch64-unknown-linux-gnu -filetype=obj %t-name.ll -o /dev/null
-; RUN: not llc -mtriple=aarch64-unknown-linux-gnu -mattr=+sve < %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=REJECT
+; RUN: llc -mtriple=aarch64-unknown-linux-gnu -mattr=+sve -verify-machineinstrs < %s | FileCheck %s
+; RUN: llc -mtriple=aarch64-unknown-linux-gnu -mattr=+sme -verify-machineinstrs < %s | FileCheck %s
+; RUN: not llc -mtriple=aarch64-unknown-linux-gnu -mattr=+sme -force-streaming-compatible < %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=REJECT
 ; RUN: not llc -mtriple=aarch64-unknown-linux-gnu -basic-block-sections=all < %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=REJECT
 ; RUN: not llc -mtriple=aarch64-unknown-linux-gnu -basic-block-sections=all -filetype=obj < %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=REJECT --implicit-check-not='Undefined temporary symbol'
 ; RUN: not llc -mtriple=aarch64-unknown-linux-gnu_ilp32 < %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=REJECT
@@ -23,6 +25,12 @@
 ; RUN: not llc -mtriple=aarch64-unknown-linux-gnu %t-unknown.ll -o /dev/null 2>&1 | FileCheck %s --check-prefix=REJECT
 ; RUN: llc -mtriple=aarch64-unknown-linux-gnu -save-temp-labels -stop-before=prolog-epilog %s -o %t-before.mir
 ; RUN: not llc -mtriple=aarch64-unknown-linux-gnu -mattr=+reserve-x1 -start-before=prolog-epilog %t-before.mir -o /dev/null 2>&1 | FileCheck %s --check-prefix=REJECT
+; A trap must be the only non-meta instruction after the resume.
+; RUN: llc -mtriple=aarch64-unknown-linux-gnu -trap-unreachable -save-temp-labels -stop-before=prolog-epilog %s -o %t-trap.mir
+; RUN: sed 's/BRK 1/HINT 0/' %t-trap.mir > %t-continuation.mir
+; RUN: not llc -start-before=prolog-epilog %t-continuation.mir -o /dev/null 2>&1 | FileCheck %s --check-prefix=REJECT
+; RUN: sed '/BRK 1/p' %t-trap.mir > %t-duplicate.mir
+; RUN: not llc -start-before=prolog-epilog %t-duplicate.mir -o /dev/null 2>&1 | FileCheck %s --check-prefix=REJECT
 ; RUN: llc -mtriple=aarch64-unknown-linux-gnu -save-temp-labels -stop-after=prolog-epilog %s -o %t.mir
 ; RUN: sed '/ADDXri/s/\.Lzeroize_resume_0/.Lwrong_continuation/' %t.mir > %t-wrong.mir
 ; RUN: not llc -mtriple=aarch64-unknown-linux-gnu -verify-machineinstrs -start-after=prolog-epilog %t-wrong.mir -o /dev/null 2>&1 | FileCheck %s --check-prefix=WRONG

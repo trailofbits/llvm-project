@@ -367,17 +367,14 @@ AArch64FrameLowering::getPPRStackSize(const MachineFunction &MF) const {
                           AFI->getStackSizePPR());
 }
 
-// Conservatively, returns true if the function is likely to have SVE vectors
-// on the stack. This function is safe to be called before callee-saves or
-// object offsets have been determined.
-static bool isLikelyToHaveSVEStack(const AArch64FrameLowering &AFL,
-                                   const MachineFunction &MF) {
+bool AArch64FrameLowering::isLikelyToHaveSVEStack(
+    const MachineFunction &MF) const {
   auto *AFI = MF.getInfo<AArch64FunctionInfo>();
   if (AFI->isSVECC())
     return true;
 
   if (AFI->hasCalculatedStackSizeSVE())
-    return bool(AFL.getSVEStackSize(MF));
+    return bool(getSVEStackSize(MF));
 
   const MachineFrameInfo &MFI = MF.getFrameInfo();
   for (int FI = MFI.getObjectIndexBegin(); FI < MFI.getObjectIndexEnd(); FI++) {
@@ -422,7 +419,7 @@ bool AArch64FrameLowering::homogeneousPrologEpilog(
     return false;
 
   // TODO: SVE is not supported yet.
-  if (isLikelyToHaveSVEStack(*this, MF))
+  if (isLikelyToHaveSVEStack(MF))
     return false;
 
   // Bail on stack adjustment needed on return for simplicity.

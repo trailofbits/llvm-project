@@ -8857,8 +8857,10 @@ calling convention:
   for potentially throwing calls in eligible protected functions even when
   there is no source-level destructor to run.
 * On AArch64 LP64 ELF, an ordinary fixed frame can use a compiler-local
-  cleanup helper without SVE, SME, return-address signing, a shadow call
-  stack, or a Guarded Control Stack.
+  cleanup helper even when the target enables SVE or SME. The helper excludes
+  scalable stack storage, the SVE calling convention, streaming or
+  streaming-compatible functions, ZA or ZT0 state, return-address signing,
+  a shadow call stack, and a Guarded Control Stack.
   The compiler restores saved caller registers and clears the original frame.
   The helper allocates separate storage strictly below the erased frame and
   calls ``_Unwind_Resume``. Its unwind rules preserve the original function's

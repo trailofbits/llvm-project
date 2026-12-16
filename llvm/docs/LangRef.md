@@ -3027,12 +3027,15 @@ fn -> other_fn -> other_fn ; fn is norecurse
     entry or veneer, which sets X16 and X17 to addresses fixed at link or load
     time.
 
-    The local helper protocol requires an ordinary fixed frame without SVE,
-    SME, return-address signing, shadow call stack, Guarded Control Stack,
-    basic-block sections, or the unsupported layouts and instrumentation listed
-    above. The helper reports a continuation that no call pushed onto a guarded
-    stack. Other personalities
-    and calling conventions, ILP32, and functions reserving X1 or X21, remain
+    The local helper protocol supports SVE and SME targets when the function
+    uses the base procedure call standard and an ordinary fixed frame. The
+    helper's unwind rules require a constant frame size, so scalable stack
+    storage is unsupported. Streaming and streaming-compatible functions,
+    ZA or ZT0 state, return-address signing, shadow call stack, Guarded Control
+    Stack, basic-block sections, and the unsupported layouts and instrumentation
+    listed above remain excluded. The helper reports a continuation that no
+    call pushed onto a guarded stack. Other personalities and calling
+    conventions, ILP32, and functions reserving X1 or X21 remain
     unsupported. This DWARF protocol is separate from the bounded ARM32 EHABI
     protocol above and does not protect an exception that bypasses an explicit
     cleanup transfer.
