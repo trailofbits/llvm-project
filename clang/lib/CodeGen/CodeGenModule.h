@@ -1486,6 +1486,9 @@ public:
   void SetInternalFunctionAttributes(GlobalDecl GD, llvm::Function *F,
                                      const CGFunctionInfo &FI);
 
+  /// Whether the function target supports the ARM EHABI zeroization cleanup.
+  bool hasZeroizeEHABITarget(GlobalDecl GD);
+
   /// Set the LLVM function attributes (sext, zext, etc).
   void SetLLVMFunctionAttributes(GlobalDecl GD, const CGFunctionInfo &Info,
                                  llvm::Function *F, bool IsThunk);

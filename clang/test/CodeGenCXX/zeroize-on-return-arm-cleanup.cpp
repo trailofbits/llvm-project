@@ -14,6 +14,8 @@
 // RUN: not %{compile} -S -DWITH_CATCH -ffixed-r9 -o %t.s 2>&1 \
 // RUN:   | FileCheck %s --check-prefix=REJECT
 // RUN: %{compile} -S -DCATCH_RETURN_ONLY -o - | FileCheck %s --check-prefix=CAUGHT
+// A source-level cleanup stays rejected outside LLVM's C convention.
+// RUN: not %{compile} -S -DPCS='"aapcs"' -o %t.s 2>&1 | FileCheck %s --check-prefix=REJECT
 
 #ifdef NO_THROW
 extern "C" void action() noexcept;
@@ -25,7 +27,11 @@ struct Guard {
   ~Guard() { cleanup_event(); }
 };
 
-extern "C" [[clang::zeroize_on_return]] int protected_cleanup(int value) {
+extern "C"
+#ifdef PCS
+__attribute__((pcs(PCS)))
+#endif
+[[clang::zeroize_on_return]] int protected_cleanup(int value) {
 #ifdef CATCH_RETURN_ONLY
   try {
     action();

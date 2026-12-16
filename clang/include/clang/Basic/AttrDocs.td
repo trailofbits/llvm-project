@@ -8876,10 +8876,13 @@ calling convention:
   R4 and LR. The compiler saves R4 when needed. Cleanup, typed catch and
   catch-all landing pads are supported; local catches retain the active frame
   until it actually exits. Clang adds a cleanup for potentially throwing calls
-  in this profile when C++ exceptions are enabled. Generated terminate handlers
-  preserve termination behavior. Process termination is outside the clearing
-  contract. A frame pointer is supported when it addresses its own save slot;
-  the AAPCS frame chain is not supported.
+  in this profile when C++ exceptions are enabled. It does not add one to a
+  function with a ``pcs`` attribute, or when the ABI is not the triple's
+  default, as on Fuchsia: the function then has an explicit ARM calling
+  convention, which the cleanup protocol does not support. Generated terminate
+  handlers preserve termination behavior. Process termination is outside the
+  clearing contract. A frame pointer is supported when it addresses its own
+  save slot; the AAPCS frame chain is not supported.
   Saved VFP registers, exception filters, funclets, and reserved working
   registers R0-R12/LR other than the function's own frame pointer, including
   platform-reserved R9, are excluded, as are ``-mlong-calls`` and

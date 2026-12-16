@@ -145,13 +145,22 @@ bool llvm::isARMZeroizeCleanup(const MachineInstr &MI) {
       !MI.getParent()->succ_empty() || !hasCleanupProtocol(*MI.getMF()) ||
       !isCleanupDeclaration(getCleanupCallee(MI)))
     return false;
-  return llvm::any_of(
-             MI.operands(),
-             [](const MachineOperand &MO) { return MO.isRegMask(); }) &&
-         llvm::all_of(
-             make_range(std::next(MI.getIterator()),
-                        MI.getParent()->instr_end()),
-             [](const MachineInstr &I) { return I.isMetaInstruction(); });
+  // -trap-unreachable may put one trap after the noreturn call. No other
+  // instruction may execute after the transfer to the carrier.
+  unsigned Trap = MI.getMF()->getSubtarget<ARMSubtarget>().isThumb()
+                      ? ARM::tTRAP
+                      : ARM::TRAP;
+  bool SawTrap = false;
+  for (const MachineInstr &I :
+       make_range(std::next(MI.getIterator()), MI.getParent()->instr_end())) {
+    if (I.isMetaInstruction())
+      continue;
+    if (SawTrap || I.getOpcode() != Trap || I.isBundled())
+      return false;
+    SawTrap = true;
+  }
+  return llvm::any_of(MI.operands(),
+                      [](const MachineOperand &MO) { return MO.isRegMask(); });
 }
 
 bool llvm::isARMZeroizeCleanupTransfer(const MachineInstr &MI) {
@@ -336,6 +345,14 @@ void llvm::lowerARMZeroizeCleanupExits(MachineFunction &MF) {
         Transfer.addReg(MO.getReg(), RegState::Implicit);
     if (Call->shouldUpdateAdditionalCallInfo())
       MF.eraseAdditionalCallInfo(&*Call);
+    // The carrier already traps if __cxa_end_cleanup returns. The branch
+    // replacing the call is a barrier and must end the original block.
+    for (MachineInstr &I :
+         make_range(std::next(Call->getIterator()), MBB.instr_end()))
+      if (I.getOpcode() == ARM::TRAP || I.getOpcode() == ARM::tTRAP) {
+        I.eraseFromParent();
+        break;
+      }
     Call->eraseFromParent();
   }
 }
