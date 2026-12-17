@@ -19,6 +19,13 @@ struct Exception {
 static unsigned CleanupCalls;
 
 extern "C" int ces_unwind_action(int mode) {
+  // Establish that the frame still holds the pattern before unwinding.
+  for (unsigned i = 0; i < sizeof(ces_unwind_sample); ++i) {
+    if (ces_unwind_buffer[i] != 0xa5) {
+      std::printf("FAIL unexpected frame byte before unwind at offset %u\n", i);
+      return -1;
+    }
+  }
   if (mode)
     throw Exception{37};
   return 23;
@@ -64,7 +71,8 @@ static bool check(const char *name, int (*invoke)(int), unsigned resumes,
 }
 
 int main() {
-  if (!check("unprotected transparent unwind", ces_transparent_unwind, 0, 0, 0x7f))
+  if (!check("unprotected transparent unwind", ces_transparent_unwind, 0, 0,
+             0x7f))
     return 1;
   if (!check("unprotected explicit cleanup", ces_residue_control, 1, 1, 0xa5))
     return 1;

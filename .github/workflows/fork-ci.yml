@@ -82,6 +82,7 @@ jobs:
             llvm
             clang
             lld
+            libunwind/include
             libc
             third-party
 

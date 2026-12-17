@@ -17,6 +17,10 @@
 // CALLEE-LABEL: <protected_leaf>:
 // CALLEE: movl $42, [[SLOT:-[0-9]+]](%rsp)
 // CALLEE: movl $0, [[SLOT]](%rsp)
+// Check the argument and an unused vector register. The flags clear alone
+// already zeroes its scratch register.
+// CALLEE: xorl %edi, %edi
+// CALLEE: xorps %xmm0, %xmm0
 // CALLEE: sahf
 // CALLEE: retq
 
