@@ -109,6 +109,34 @@ template <class T> static bool forEachCall(Function &Intrin, T Callback) {
   return Changed;
 }
 
+/// Zero-extend an llvm.zeroize byte count that is narrower than the index type
+/// of the destination, and retarget the call to that overload. The count stays
+/// an operand of the intrinsic until it is lowered, and SelectionDAG's type
+/// legalizer cannot promote an operand of an intrinsic node, so a count of an
+/// illegal narrow type (i1, i17, i48) must not reach it. A count at least as
+/// wide as the index type is left for the target to accept or refuse.
+static bool widenZeroizeLength(CallInst *CI) {
+  Value *Len = CI->getArgOperand(1);
+  Type *DstTy = CI->getArgOperand(0)->getType();
+  LLVMContext &Ctx = CI->getContext();
+  IntegerType *IdxTy =
+      CI->getDataLayout().getIndexType(Ctx, DstTy->getPointerAddressSpace());
+  // The count is overloaded on any integer type, which admits a vector of
+  // integers. A vector count has no defined handling, as for
+  // llvm.memset.inline, and is passed through unchanged.
+  auto *LenTy = dyn_cast<IntegerType>(Len->getType());
+  if (!LenTy || LenTy->getBitWidth() >= IdxTy->getBitWidth())
+    return false;
+
+  IRBuilder<> B(CI);
+  CI->setArgOperand(1, B.CreateZExt(Len, IdxTy));
+  // An attribute on the old count, such as a range, names the old type.
+  CI->setAttributes(CI->getAttributes().removeParamAttributes(Ctx, 1));
+  CI->setCalledFunction(Intrinsic::getOrInsertDeclaration(
+      CI->getModule(), Intrinsic::zeroize, {DstTy, IdxTy}));
+  return true;
+}
+
 static bool lowerLoadRelative(Function &F) {
   if (F.use_empty())
     return false;
@@ -669,6 +697,10 @@ bool PreISelIntrinsicLowering::lowerIntrinsics(Module &M) const {
     case Intrinsic::memset_inline:
     case Intrinsic::experimental_memset_pattern:
       Changed |= expandMemIntrinsicUses(F, CMap);
+      break;
+    case Intrinsic::zeroize:
+      // Retargeting a call takes it off this declaration's use list.
+      Changed |= forEachCall(F, widenZeroizeLength);
       break;
     case Intrinsic::load_relative:
       Changed |= lowerLoadRelative(F);
