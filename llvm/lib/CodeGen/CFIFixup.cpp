@@ -294,10 +294,14 @@ fixupBlock(MachineBasicBlock &CurrBB, const BlockFlagsVector &BlockInfo,
       // address signing) nor the restores before the loop. Replay both
       // at the same PC so no unwind row refers to erased save slots.
       auto Start = CurrBB.begin();
-      cloneCfiPrologue(Prologue, {&CurrBB, Start});
       for (const MachineInstr &MI : *Epilogue)
         if (isEpilogueCFIInstruction(MI))
           CurrBB.insert(Start, MF.CloneMachineInstr(&MI));
+      // Prepend the prologue so its insertion point precedes the restores.
+      // A later block in this section can then recover the full frame
+      // without replaying directives that toggle the RA signing state.
+      InsertionPts[CurrBB.getSectionID()] =
+          cloneCfiPrologue(Prologue, {&CurrBB, CurrBB.begin()});
       return true;
     }
   }
