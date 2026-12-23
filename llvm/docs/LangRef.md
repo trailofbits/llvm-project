@@ -2750,6 +2750,9 @@ fn -> other_fn -> other_fn ; fn is norecurse
     emission it checks that the required bits are zero on every incoming path. This covers
     64-bit GPRs, full 128-bit SIMD/FP registers where FP is enabled, and the
     eligible upper 64 bits of V8–V15 under the C and fast calling conventions.
+    For the combined stack, register and flags request, the verifier also
+    checks that the bits above the ABI result in X0 or V0 are zero for the
+    scalar returns described above.
     Scalar FP targets without Advanced SIMD are included. At a cleanup transfer
     the check precedes any unwinder call and excludes the X0
     exception argument. The local cleanup-carrier protocol also excludes X1,

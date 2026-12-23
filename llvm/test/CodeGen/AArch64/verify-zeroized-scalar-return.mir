@@ -1,0 +1,78 @@
+# RUN: split-file %s %t
+# RUN: llc -mtriple=aarch64-linux-gnu -verify-machineinstrs -stop-after=unpack-mi-bundles %S/../Inputs/zeroize-scalar-return.ll -o %t/final.mir
+# RUN: FileCheck %s --check-prefix=PLAN < %t/final.mir
+# RUN: llc -mtriple=aarch64-linux-gnu -verify-machineinstrs -start-after=unpack-mi-bundles -filetype=obj %t/final.mir -o %t/final.o
+# RUN: llc -mtriple=aarch64-linux-gnu -verify-machineinstrs -stop-before=prolog-epilog %S/../Inputs/zeroize-scalar-return.ll -o %t/pre.mir
+# RUN: %python %t/cases.py %t
+# RUN: llc -mtriple=aarch64-linux-gnu -verify-machineinstrs -start-before=prolog-epilog -stop-after=unpack-mi-bundles %t/alias.mir -o %t/alias-final.mir
+# RUN: FileCheck %s --check-prefix=ALIAS < %t/alias-final.mir
+# RUN: llc -mtriple=aarch64-linux-gnu -verify-machineinstrs -start-after=unpack-mi-bundles -filetype=obj %t/alias-final.mir -o %t/alias.o
+# RUN: not llc -mtriple=aarch64-linux-gnu -verify-machineinstrs -start-after=unpack-mi-bundles %t/double.mir -o /dev/null 2>&1 | FileCheck %s --check-prefix=DOUBLE
+# RUN: not llc -mtriple=aarch64-linux-gnu -verify-machineinstrs -start-after=unpack-mi-bundles %t/float.mir -o /dev/null 2>&1 | FileCheck %s --check-prefix=FLOAT
+# RUN: not llc -mtriple=aarch64-linux-gnu -verify-machineinstrs -start-after=unpack-mi-bundles %t/word.mir -o /dev/null 2>&1 | FileCheck %s --check-prefix=WORD
+# RUN: not llc -mtriple=aarch64-linux-gnu -verify-machineinstrs -start-after=unpack-mi-bundles %t/width.mir -o /dev/null 2>&1 | FileCheck %s --check-prefix=NARROW
+# RUN: not llc -mtriple=aarch64-linux-gnu -verify-machineinstrs -start-after=unpack-mi-bundles %t/wide.mir -o /dev/null 2>&1 | FileCheck %s --check-prefix=WIDE
+# RUN: not llc -mtriple=aarch64-linux-gnu -verify-machineinstrs -start-after=unpack-mi-bundles %t/join.mir -o /dev/null 2>&1 | FileCheck %s --check-prefix=JOIN
+# RUN: not llc -mtriple=aarch64-linux-gnu -verify-machineinstrs -start-after=unpack-mi-bundles %t/plan.mir -o /dev/null 2>&1 | FileCheck %s --check-prefix=PLANERR
+# RUN: not llc -mtriple=aarch64-linux-gnu -verify-machineinstrs -start-after=unpack-mi-bundles %t/dead.mir -o /dev/null 2>&1 | FileCheck %s --check-prefix=PLANERR
+
+# The last field is the number of preserved bits in hexadecimal. A sign
+# extension through W0 keeps 32 bits even when the IR value is only i16.
+# PLAN-LABEL: name: first
+# PLAN: !"return", !"40"
+# PLAN-LABEL: name: single
+# PLAN: !"return", !"20"
+# PLAN-LABEL: name: low17
+# PLAN: !"return", !"11"
+# PLAN-LABEL: name: signed16
+# PLAN: !"return", !"20"
+# PLAN-LABEL: name: undefined
+# PLAN: !"return", !"0"
+
+# A Q0 use already present before PEI must preserve the whole register.
+# ALIAS-LABEL: name: first
+# ALIAS: !"return", !"full"
+# ALIAS-NOT: FMOVDr
+# ALIAS: RET undef
+
+# DOUBLE: AArch64 zeroization verifier: V0[127:64] is not proven zero at return
+# FLOAT: AArch64 zeroization verifier: V0[127:32] is not proven zero at return
+# WORD: AArch64 zeroization verifier: X0[63:32] is not proven zero at return
+# NARROW: AArch64 zeroization verifier: X0[63:17] is not proven zero at return
+# WIDE: AArch64 zeroization verifier: X0[63:48] is not proven zero at return
+# JOIN: AArch64 zeroization verifier: V0[127:64] is not proven zero at return in bb.2
+# PLANERR: AArch64 zeroization verifier: missing or invalid per-exit register obligation
+
+#--- cases.py
+import pathlib
+import sys
+
+output = pathlib.Path(sys.argv[1])
+pre = (output / "pre.mir").read_text()
+ret = "RET_ReallyLR implicit $d0"
+(output / "alias.mir").write_text(pre.replace(ret, ret + ", implicit $q0", 1))
+
+source = (output / "final.mir").read_text().replace(
+    "tracksRegLiveness: true", "tracksRegLiveness: false"
+)
+
+def case(name, before, after):
+    assert before in source
+    (output / (name + ".mir")).write_text(source.replace(before, after, 1))
+
+# Keep the return's implicit register uses. They do not prove a clear.
+case("double", "    $d0 = FMOVDr killed $d0, implicit-def $q0\n", "")
+case("float", "    $s0 = FMOVSr killed $s0, implicit-def $q0\n", "")
+case("word", "    $w0 = UBFMWri killed $w0, 0, 31, implicit-def $x0\n", "")
+case("width", "UBFMWri killed $w0, 0, 16", "UBFMWri killed $w0, 0, 17")
+case("wide", "    $x0 = UBFMXri killed $x0, 0, 47\n", "")
+case("plan", '!"return", !"40"', '!"return", !"20"')
+case("dead", '!"return", !"40"', '!"return", !"0"')
+
+# Only one predecessor overwrites the upper lane after the clear.
+case("join", "    RET undef", """    CBZW $w0, %bb.2
+  bb.1:
+    $q0 = INSvi64gpr undef $q0, 1, $x1
+    B %bb.2
+  bb.2:
+    RET undef""")

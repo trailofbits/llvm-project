@@ -1223,39 +1223,25 @@ static bool prepareFFRClear(const MachineFunction &MF, ExitStreamingMode Mode,
 static void clearScalarReturnBits(MachineBasicBlock &MBB,
                                   MachineBasicBlock::iterator Ret, DebugLoc DL,
                                   const AArch64InstrInfo &TII) {
-  const Function &F = MBB.getParent()->getFunction();
-  const Type *Ty = F.getReturnType();
-  if (Ty->isIntegerTy()) {
-    unsigned Bits = Ty->getIntegerBitWidth();
-    if (Bits >= 64)
-      return;
-    MCRegister Reg = Bits <= 32 ? AArch64::W0 : AArch64::X0;
-    if (!canClearReturnRegisterBits(*Ret, Reg, AArch64::X0))
-      return;
-    // The ABI extension is part of the result. Keep all of W0 or X0.
-    if (F.hasRetAttribute(Attribute::SExt))
-      Bits = Bits <= 32 ? 32 : 64;
-    if (Bits == 64)
-      return;
-    unsigned Opc = Bits <= 32 ? AArch64::UBFMWri : AArch64::UBFMXri;
+  auto [Reg, FullReg, Bits] = getAArch64ScalarReturn(*MBB.getParent());
+  if (!Bits || !canClearReturnRegisterBits(*Ret, Reg, FullReg))
+    return;
+
+  if (FullReg == AArch64::X0) {
+    unsigned Opc = Reg == AArch64::W0 ? AArch64::UBFMWri : AArch64::UBFMXri;
     auto MIB = BuildMI(MBB, Ret, DL, TII.get(Opc), Reg)
                    .addReg(Reg)
                    .addImm(0)
                    .addImm(Bits - 1);
     if (Reg == AArch64::W0)
-      MIB.addReg(AArch64::X0, RegState::ImplicitDefine);
+      MIB.addReg(FullReg, RegState::ImplicitDefine);
     return;
   }
 
-  if (!Ty->isFloatTy() && !Ty->isDoubleTy())
-    return;
-  MCRegister Reg = Ty->isFloatTy() ? AArch64::S0 : AArch64::D0;
-  if (!canClearReturnRegisterBits(*Ret, Reg, AArch64::Q0))
-    return;
-  unsigned Opc = Ty->isFloatTy() ? AArch64::FMOVSr : AArch64::FMOVDr;
+  unsigned Opc = Reg == AArch64::S0 ? AArch64::FMOVSr : AArch64::FMOVDr;
   BuildMI(MBB, Ret, DL, TII.get(Opc), Reg)
       .addReg(Reg)
-      .addReg(AArch64::Q0, RegState::ImplicitDefine);
+      .addReg(FullReg, RegState::ImplicitDefine);
 }
 
 void AArch64FrameLowering::emitZeroCallUsedRegs(

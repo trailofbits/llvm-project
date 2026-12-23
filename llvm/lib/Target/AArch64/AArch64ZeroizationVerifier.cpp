@@ -15,16 +15,19 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SetVector.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/CodeGen/LiveRegUnits.h"
 #include "llvm/CodeGen/MachineFunction.h"
 #include "llvm/CodeGen/MachineInstr.h"
 #include "llvm/CodeGen/MachineRegisterInfo.h"
+#include "llvm/CodeGen/RegisterClearing.h"
 #include "llvm/IR/DiagnosticInfo.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/Metadata.h"
 #include "llvm/Support/MathExtras.h"
+#include <string>
 
 using namespace llvm;
 
@@ -46,6 +49,7 @@ uint64_t registerBit(MCRegister Reg, const TargetRegisterInfo &TRI) {
 struct RegisterBits {
   uint64_t Full = 0;
   uint8_t Upper = 0;
+  bool ScalarUpper = false;
 };
 
 // Record original interface liveness separately from the emitter's selected
@@ -53,6 +57,9 @@ struct RegisterBits {
 struct ExitPlan {
   RegisterBits Required;
   RegisterBits Interface;
+  // Original scalar width, before retention adds full-register uses.
+  // Zero means the return did not permit a partial write at this exit.
+  unsigned ScalarBits = 0;
 };
 
 uint64_t fullMask(const TargetRegisterInfo &TRI,
@@ -108,14 +115,17 @@ template <typename T> bool readMask(const MDNode &MD, unsigned Index, T &Out) {
   return Str && !Str->getString().getAsInteger(16, Out);
 }
 
-std::optional<ExitPlan> requiredRegisters(const MachineInstr &MI, bool Resume) {
+std::optional<ExitPlan> requiredRegisters(const MachineInstr &MI, bool Resume,
+                                          const AArch64ScalarReturn &Scalar) {
   std::optional<ExitPlan> Plan;
   for (const MachineOperand &MO : MI.operands()) {
     if (!isAArch64ZeroizationObligation(MO))
       continue;
     const MDNode &MD = *MO.getMetadata();
     ExitPlan P;
-    if (Plan || MD.getNumOperands() != 6 || !readMask(MD, 1, P.Required.Full) ||
+    bool HasScalar = !Resume && Scalar.Bits;
+    if (Plan || MD.getNumOperands() != (HasScalar ? 7u : 6u) ||
+        !readMask(MD, 1, P.Required.Full) ||
         !readMask(MD, 2, P.Required.Upper) ||
         !readMask(MD, 3, P.Interface.Full) ||
         !readMask(MD, 4, P.Interface.Upper))
@@ -123,6 +133,17 @@ std::optional<ExitPlan> requiredRegisters(const MachineInstr &MI, bool Resume) {
     auto *Kind = dyn_cast_or_null<MDString>(MD.getOperand(5));
     if (!Kind || Kind->getString() != (Resume ? "resume" : "return"))
       return std::nullopt;
+    if (HasScalar) {
+      const auto &TRI = *MI.getMF()->getSubtarget().getRegisterInfo();
+      bool Live = P.Interface.Full & registerBit(Scalar.FullReg, TRI);
+      auto *Width = dyn_cast_or_null<MDString>(MD.getOperand(6));
+      if (Live && Width && Width->getString() == "full") {
+        // A live alias or the calling convention requires the whole register.
+        P.ScalarBits = 0;
+      } else if (!readMask(MD, 6, P.ScalarBits) ||
+                 P.ScalarBits != (Live ? Scalar.Bits : 0))
+        return std::nullopt;
+    }
     Plan = P;
   }
   return Plan;
@@ -204,8 +225,30 @@ uint8_t definedUpperZero(const MachineInstr &MI, uint64_t FullZero) {
   return Upper;
 }
 
+// Only the architectural instruction establishes the upper bits. Implicit
+// super-register definitions and PEI's retention uses are insufficient.
+bool definedScalarUpperZero(const MachineInstr &MI,
+                            const AArch64ScalarReturn &Scalar) {
+  switch (MI.getOpcode()) {
+  case AArch64::UBFMWri:
+  case AArch64::UBFMXri:
+    // With immr == 0, UBFM keeps bits [imms:0] and clears the rest.
+    return Scalar.FullReg == AArch64::X0 &&
+           MI.getOperand(0).getReg() == Scalar.Reg &&
+           MI.getOperand(2).getImm() == 0 &&
+           MI.getOperand(3).getImm() == Scalar.Bits - 1;
+  case AArch64::FMOVSr:
+  case AArch64::FMOVDr:
+    return Scalar.FullReg == AArch64::Q0 &&
+           MI.getOperand(0).getReg() == Scalar.Reg;
+  default:
+    return false;
+  }
+}
+
 RegisterBits transferRegisters(const MachineInstr &MI, RegisterBits Known,
-                               const TargetRegisterInfo &TRI) {
+                               const TargetRegisterInfo &TRI,
+                               const AArch64ScalarReturn &Scalar) {
   if (MI.isMetaInstruction())
     return Known;
   if (!isNZCVWrite(MI) && MI.getOpcode() != AArch64::FMOVD0 &&
@@ -214,8 +257,17 @@ RegisterBits transferRegisters(const MachineInstr &MI, RegisterBits Known,
     return {};
   uint64_t Full = definedZero(MI, TRI);
   uint8_t UpperZero = definedUpperZero(MI, Full);
+  // A function has one scalar result type. A whole-register clear also
+  // proves the partial requirement, including at control-flow joins.
+  if (Scalar.Bits) {
+    if (Full & registerBit(Scalar.FullReg, TRI))
+      Known.ScalarUpper = true;
+    else if (MI.modifiesRegister(Scalar.FullReg, &TRI) ||
+             MI.getDesc().hasImplicitDefOfPhysReg(Scalar.FullReg, &TRI))
+      Known.ScalarUpper = definedScalarUpperZero(MI, Scalar);
+  }
   if (!Known.Full && !Known.Upper)
-    return {Full, UpperZero};
+    return {Full, UpperZero, Known.ScalarUpper};
   for (const auto *RC : {&AArch64::GPR64RegClass, &AArch64::FPR128RegClass})
     for (MCRegister Reg : *RC) {
       uint64_t Bit = registerBit(Reg, TRI);
@@ -244,8 +296,10 @@ struct KnownZero {
     Registers.Full &= Other.Registers.Full;
     Registers.Upper &= Other.Registers.Upper;
     Flags &= Other.Flags;
+    Registers.ScalarUpper &= Other.Registers.ScalarUpper;
     return Registers.Full != Prev.Registers.Full ||
-           Registers.Upper != Prev.Registers.Upper || Flags != Prev.Flags;
+           Registers.Upper != Prev.Registers.Upper || Flags != Prev.Flags ||
+           Registers.ScalarUpper != Prev.Registers.ScalarUpper;
   }
 };
 
@@ -280,6 +334,7 @@ struct Checks {
   bool Flags;
   bool Registers;
   RegisterBits Eligible;
+  AArch64ScalarReturn Scalar;
 };
 
 bool verifyExit(const MachineInstr &MI, KnownZero Known, const Checks &Check,
@@ -309,7 +364,7 @@ bool verifyExit(const MachineInstr &MI, KnownZero Known, const Checks &Check,
                     "register obligation on unsupported final return protocol");
     return true;
   }
-  auto P = requiredRegisters(MI, Resume);
+  auto P = requiredRegisters(MI, Resume, Check.Scalar);
   if (!P)
     return report(MI, "missing or invalid per-exit register obligation");
   if ((Resume && !(P->Interface.Full & 1)) ||
@@ -327,6 +382,10 @@ bool verifyExit(const MachineInstr &MI, KnownZero Known, const Checks &Check,
   if (uint8_t Missing = P->Required.Upper & ~Known.Registers.Upper)
     return report(MI, Twine("V") + Twine(8 + llvm::countr_zero(Missing)) +
                           "[127:64] is not proven zero at " + Site);
+  if (P->ScalarBits && !Known.Registers.ScalarUpper)
+    return report(
+        MI, Twine(Check.Scalar.FullReg == AArch64::X0 ? "X0[63:" : "V0[127:") +
+                Twine(P->ScalarBits) + "] is not proven zero at " + Site);
   return true;
 }
 } // end anonymous namespace
@@ -356,13 +415,21 @@ void llvm::recordAArch64ZeroizationObligation(MachineInstr &Exit,
   });
   uint8_t RequiredUpper = upperMask(
       TRI, [&](MCRegister, MCRegister High) { return Selected.test(High); });
-  Metadata *Fields[] = {
+  SmallVector<Metadata *, 7> Fields = {
       MDString::get(Ctx, ObligationTag),
       MDString::get(Ctx, utohexstr(Full)),
       MDString::get(Ctx, utohexstr(RequiredUpper)),
       MDString::get(Ctx, utohexstr(Original.Full)),
       MDString::get(Ctx, utohexstr(Original.Upper)),
       MDString::get(Ctx, Exit.isCall() ? "resume" : "return")};
+  if (auto Scalar = getAArch64ScalarReturn(MF); Scalar.Bits && !Exit.isCall()) {
+    std::string Width = "0";
+    if (canClearReturnRegisterBits(Exit, Scalar.Reg, Scalar.FullReg))
+      Width = utohexstr(Scalar.Bits);
+    else if (!Interface.available(Scalar.FullReg))
+      Width = "full";
+    Fields.push_back(MDString::get(Ctx, Width));
+  }
   Exit.addOperand(MF, MachineOperand::CreateMetadata(MDNode::get(Ctx, Fields)));
 }
 
@@ -370,7 +437,8 @@ bool llvm::verifyAArch64Zeroization(const MachineFunction &MF) {
   bool CheckFlags = MF.getFunction().hasFnAttribute("zeroize-flags");
   bool CheckRegisters = shouldVerifyAArch64ZeroizedRegisters(MF);
   Checks Check{CheckFlags, CheckRegisters,
-               CheckRegisters ? eligibleRegisters(MF) : RegisterBits{}};
+               CheckRegisters ? eligibleRegisters(MF) : RegisterBits{},
+               getAArch64ScalarReturn(MF)};
   if (!CheckRegisters) {
     // Preserve other protocols and modes that never acquired a fixed-width
     // obligation. A later protocol change must not silently discard a record.
@@ -422,7 +490,8 @@ bool llvm::verifyAArch64Zeroization(const MachineFunction &MF) {
       if (CheckFlags)
         State.Flags = leavesNZCVZero(MI, State.Flags, TRI);
       if (CheckRegisters)
-        State.Registers = transferRegisters(MI, State.Registers, TRI);
+        State.Registers =
+            transferRegisters(MI, State.Registers, TRI, Check.Scalar);
       if (MI.isTerminator())
         propagateBranch(MI, State, Enqueue);
       if (MI.isBarrier()) {

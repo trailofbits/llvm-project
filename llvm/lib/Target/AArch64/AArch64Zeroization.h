@@ -9,13 +9,14 @@
 #ifndef LLVM_LIB_TARGET_AARCH64_AARCH64ZEROIZATION_H
 #define LLVM_LIB_TARGET_AARCH64_AARCH64ZEROIZATION_H
 
+#include "llvm/MC/MCRegister.h"
+
 namespace llvm {
 class BitVector;
 class LiveRegUnits;
 class MachineFunction;
 class MachineInstr;
 class MachineOperand;
-class MCRegister;
 class MCSymbol;
 
 /// Whether the fixed-width ELF register contract can be checked in this
@@ -53,6 +54,16 @@ bool isAArch64ZeroizeUnwindResume(const MachineInstr &MI);
 
 /// Whether an operand is a backend verification record (never an MC operand).
 bool isAArch64ZeroizationObligation(const MachineOperand &MO);
+
+/// The scalar return occupies the low Bits of FullReg, including any
+/// required ABI extension. A zero width means no partial clear is needed.
+struct AArch64ScalarReturn {
+  MCRegister Reg;
+  MCRegister FullReg;
+  unsigned Bits = 0;
+};
+
+AArch64ScalarReturn getAArch64ScalarReturn(const MachineFunction &MF);
 
 /// Freeze the per-exit target requirements before emitting or retaining clears.
 void recordAArch64ZeroizationObligation(MachineInstr &Exit,
