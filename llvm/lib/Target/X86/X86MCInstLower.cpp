@@ -2323,6 +2323,7 @@ void X86AsmPrinter::emitInstruction(const MachineInstr *MI) {
     break;
   }
 
+  case X86::ZEROIZE32:
   case X86::ZEROIZE64: {
     // The clear stays an opaque pseudo for the whole machine pipeline and
     // becomes instructions here, where nothing follows. Earlier, a pass could
@@ -2336,7 +2337,12 @@ void X86AsmPrinter::emitInstruction(const MachineInstr *MI) {
     // then have to clobber.
     EmitAndCountInstruction(
         MCInstBuilder(X86::MOV32ri).addReg(X86::EAX).addImm(0));
-    EmitAndCountInstruction(MCInstBuilder(X86::REP_STOSB_64));
+    // The 32-bit form addresses through %edi and counts in %ecx. Where that is
+    // not the mode's own address size, on x32 and in 16-bit mode, the encoder
+    // adds the prefix that makes it so.
+    EmitAndCountInstruction(MCInstBuilder(MI->getOpcode() == X86::ZEROIZE64
+                                              ? X86::REP_STOSB_64
+                                              : X86::REP_STOSB_32));
     return;
   }
 

@@ -10830,7 +10830,7 @@ X86InstrInfo::getOutliningTypeImpl(const MachineModuleInfo &MMI,
   // be moved into an outlined function. The pseudo is unexpanded here so that
   // this check has something to refuse: what it becomes is indistinguishable
   // from a memset's rep;stosb, which is outlined freely.
-  if (MI.getOpcode() == X86::ZEROIZE64)
+  if (MI.getOpcode() == X86::ZEROIZE64 || MI.getOpcode() == X86::ZEROIZE32)
     return outliner::InstrType::Illegal;
 
   return outliner::InstrType::Legal;

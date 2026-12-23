@@ -28157,20 +28157,33 @@ static SDValue LowerINTRINSIC_W_CHAIN(SDValue Op, const X86Subtarget &Subtarget,
       SDLoc dl(Op);
       SDValue Chain = Op.getOperand(0);
       SDValue Dst = Op.getOperand(2);
+      SDValue Len = Op.getOperand(3);
 
-      // rep;stosb reads all of %rcx, so a narrower count is zero-extended.
-      SDValue Len = DAG.getZExtOrTrunc(Op.getOperand(3), dl, MVT::i64);
+      // The sequence addresses and counts in registers as wide as a pointer:
+      // %rdi and %rcx under LP64, %edi and %ecx everywhere else, x32 included.
+      const bool Use64BitRegs = Subtarget.isTarget64BitLP64();
+      const MVT RegVT = Use64BitRegs ? MVT::i64 : MVT::i32;
+      assert(Dst.getValueType() == RegVT && Len.getValueType().bitsLE(RegVT) &&
+             "combineINTRINSIC_VOID lets through only what fits the registers");
+
+      // rep;stosb reads all of the count register, so a narrower count is
+      // zero-extended.
+      Len = DAG.getZExtOrTrunc(Len, dl, RegVT);
 
       SDValue InGlue;
-      Chain = DAG.getCopyToReg(Chain, dl, X86::RCX, Len, InGlue);
+      Chain = DAG.getCopyToReg(Chain, dl, Use64BitRegs ? X86::RCX : X86::ECX,
+                               Len, InGlue);
       InGlue = Chain.getValue(1);
-      Chain = DAG.getCopyToReg(Chain, dl, X86::RDI, Dst, InGlue);
+      Chain = DAG.getCopyToReg(Chain, dl, Use64BitRegs ? X86::RDI : X86::EDI,
+                               Dst, InGlue);
       InGlue = Chain.getValue(1);
 
       // Emit the pseudo, not the sequence. It stays opaque until emission.
       SDValue Ops[] = {Chain, InGlue};
-      return SDValue(DAG.getMachineNode(X86::ZEROIZE64, dl, MVT::Other, Ops),
-                     0);
+      return SDValue(
+          DAG.getMachineNode(Use64BitRegs ? X86::ZEROIZE64 : X86::ZEROIZE32, dl,
+                             MVT::Other, Ops),
+          0);
     }
 
     case Intrinsic::swift_async_context_addr: {
@@ -63245,37 +63258,54 @@ static SDValue combineINTRINSIC_VOID(SDNode *N, SelectionDAG &DAG,
   // has to expand, and it has no rule for an intrinsic node: it dies before any
   // lowering hook runs. This combine runs before it.
   if (IntNo == Intrinsic::zeroize) {
+    const X86Subtarget &Subtarget = DAG.getSubtarget<X86Subtarget>();
     unsigned AS = cast<MemIntrinsicSDNode>(N)->getAddressSpace();
     SDValue Len = N->getOperand(3);
     auto *LenC = dyn_cast<ConstantSDNode>(Len);
-    bool LenIsWide = Len.getValueType().bitsGT(MVT::i64);
-    const char *Unsupported = nullptr;
 
-    if (!DAG.getSubtarget<X86Subtarget>().isTarget64BitLP64())
-      Unsupported = "has no clearing sequence on this subtarget; it is "
-                    "currently implemented for x86-64 (LP64) only";
+    // The sequence addresses and counts in registers as wide as a pointer:
+    // %rdi and %rcx under LP64, %edi and %ecx everywhere else. x32 has the
+    // wider registers, but the string instruction that reads a 32-bit pointer
+    // as it stands is the one that counts in %ecx.
+    const unsigned RegBits = Subtarget.isTarget64BitLP64() ? 64 : 32;
+    const MVT RegVT = MVT::getIntegerVT(RegBits);
+    bool LenIsWide = Len.getValueType().bitsGT(RegVT);
+    std::string Unsupported;
+
+    if (!Subtarget.is64Bit() && Subtarget.isRegisterReservedByUser(X86::EDI))
+      // Outside 64-bit mode a reserved EDI is neither allocated nor saved by
+      // the prologue, so the sequence would destroy what the user keeps there.
+      // memset gives up rep;stos for the same reason, but it has other stores
+      // to fall back on.
+      Unsupported = "cannot clear a region while EDI is reserved: a string "
+                    "instruction takes its destination in no other register";
     else if (AS == X86AS::GS || AS == X86AS::FS || AS == X86AS::SS)
       // A string instruction writes ES:[RDI] and cannot override the
       // destination segment, so no encoding of rep;stosb reaches one.
       Unsupported = "cannot clear a segment-relative region: the clearing "
                     "sequence writes the ES segment, which a string "
                     "instruction cannot override";
-    else if (N->getOperand(2).getValueType() != MVT::i64)
-      // A PTR32 pointer is not an address until it is widened, and GlobalISel
-      // models p0 only, so it cannot widen one. Reject in both selectors
-      // rather than support the space in one and not the other.
-      Unsupported = "cannot clear a region whose pointer is not a 64-bit "
-                    "address";
-    else if (LenIsWide && (!LenC || !LenC->getAPIntValue().isIntN(64)))
+    else if (N->getOperand(2).getValueType() != RegVT)
+      // A pointer of any other width is not an address until it is converted:
+      // a PTR32 one under LP64, a PTR64 one elsewhere. GlobalISel models p0
+      // only, so it cannot convert one. Reject in both selectors rather than
+      // support the space in one and not the other.
+      Unsupported = ("cannot clear a region whose pointer is not a " +
+                     Twine(RegBits) + "-bit address")
+                        .str();
+    else if (LenIsWide && (!LenC || !LenC->getAPIntValue().isIntN(RegBits)))
       // Reject rather than truncate: quietly clearing less than was asked for
       // is the one answer this must not give. A constant that fits does not
       // ask for more, and is narrowed below.
-      Unsupported = "cannot clear a region whose length does not fit in 64 "
-                    "bits, which is as far as the clearing sequence can count";
+      Unsupported = ("cannot clear a region whose length does not fit in " +
+                     Twine(RegBits) +
+                     " bits, which is as far as the clearing sequence can "
+                     "count")
+                        .str();
 
     // The intrinsic promises a sequence, not just the bytes, so there is
     // nothing weaker to fall back on. Drop the call; the error stands.
-    if (Unsupported) {
+    if (!Unsupported.empty()) {
       DAG.getContext()->diagnose(
           DiagnosticInfoUnsupported(DAG.getMachineFunction().getFunction(),
                                     Twine("llvm.zeroize ") + Unsupported,
@@ -63287,9 +63317,9 @@ static SDValue combineINTRINSIC_VOID(SDNode *N, SelectionDAG &DAG,
     // type legalizer runs first and has no rule for expanding a wide operand
     // of an intrinsic node, so it must not reach there.
     if (LenIsWide) {
-      SDValue Ops[] = {
-          N->getOperand(0), N->getOperand(1), N->getOperand(2),
-          DAG.getConstant(LenC->getAPIntValue().trunc(64), SDLoc(N), MVT::i64)};
+      SDValue Ops[] = {N->getOperand(0), N->getOperand(1), N->getOperand(2),
+                       DAG.getConstant(LenC->getAPIntValue().trunc(RegBits),
+                                       SDLoc(N), RegVT)};
       return SDValue(DAG.UpdateNodeOperands(N, Ops), 0);
     }
   }
