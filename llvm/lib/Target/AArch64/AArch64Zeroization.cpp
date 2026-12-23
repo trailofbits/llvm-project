@@ -16,7 +16,6 @@
 #include "llvm/ADT/BitVector.h"
 #include "llvm/BinaryFormat/Dwarf.h"
 #include "llvm/CodeGen/CFIInstBuilder.h"
-#include "llvm/CodeGen/LivePhysRegs.h"
 #include "llvm/CodeGen/LiveRegUnits.h"
 #include "llvm/CodeGen/MachineFrameInfo.h"
 #include "llvm/CodeGen/MachineInstrBuilder.h"
@@ -655,16 +654,8 @@ class AArch64StackClearEmitter {
             Align(16)));
   }
 
-  MachineBasicBlock *emitLoop() {
-    auto *Body = MF.CreateMachineBasicBlock(MBB.getBasicBlock());
-    auto *Tail = MF.CreateMachineBasicBlock(MBB.getBasicBlock());
-    MF.insert(std::next(MBB.getIterator()), Body);
-    MF.insert(std::next(Body->getIterator()), Tail);
-    Tail->splice(Tail->end(), &MBB, InsertPt, MBB.end());
-    Tail->transferSuccessorsAndUpdatePHIs(&MBB);
-    MBB.addSuccessor(Body);
-    Body->addSuccessor(Body);
-    Body->addSuccessor(Tail);
+  void emitLoop() {
+    auto *Body = createStackZeroizeLoop(*InsertPt);
     store(*Body, Body->end(), 0);
     emitFrameOffset(*Body, Body->end(), DL, Ptr, Ptr, StackOffset::getFixed(16),
                     &TII);
@@ -675,11 +666,9 @@ class AArch64StackClearEmitter {
     BuildMI(*Body, Body->end(), DL, TII.get(AArch64::Bcc))
         .addImm(AArch64CC::NE)
         .addMBB(Body);
-    InsertPt = Tail->begin();
-    return Tail;
   }
 
-  void finish(MachineBasicBlock &Tail, bool Loop) {
+  void finish(MachineBasicBlock &Tail) {
     if (UnwindResume) {
       // Keep the resume block terminal. Sharing its trap with a rethrow
       // would merge the restored caller state with a live frame.
@@ -707,11 +696,6 @@ class AArch64StackClearEmitter {
         if (!InsertPt->readsRegister(Reg, &TRI))
           InsertPt->addOperand(MF, MachineOperand::CreateReg(Reg, false, true));
     }
-    if (Loop) {
-      MachineBasicBlock *Body = Tail.getSinglePredecessor();
-      assert(Body && "Expected a single clearing-loop predecessor");
-      fullyRecomputeLiveIns({&Tail, Body});
-    }
   }
 
 public:
@@ -735,22 +719,21 @@ public:
   void emit(BitVector &ScratchRegs) {
     if (!Size || !validate())
       return;
-    bool Loop = Size.getScalable() || Size.getFixed() > 64;
+    bool Loop = Size.getScalable() || Size.getFixed() > StackZeroizeUnrollLimit;
     if (!selectScratch(ScratchRegs, Loop))
       return;
     restore();
     emitFrameOffset(MBB, InsertPt, DL, Ptr, AArch64::SP, {}, &TII);
-    MachineBasicBlock *Tail = &MBB;
     if (Loop) {
       emitFrameOffset(MBB, InsertPt, DL, End, AArch64::SP, Size, &TII);
-      Tail = emitLoop();
+      emitLoop();
     } else {
       for (unsigned Offset = 0; Offset < Size.getFixed(); Offset += 16)
         store(MBB, InsertPt, Offset);
       if (!UnwindResume)
         emitFrameOffset(MBB, InsertPt, DL, Ptr, Ptr, Size, &TII);
     }
-    finish(*Tail, Loop);
+    finish(*InsertPt->getParent());
   }
 };
 

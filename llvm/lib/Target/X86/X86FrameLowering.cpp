@@ -1572,10 +1572,9 @@ static bool canRestoreCleanupSaves(const MachineInstr &Resume, int64_t Size) {
   return true;
 }
 
-static MachineBasicBlock *emitZeroizeLoop(MachineBasicBlock &MBB,
-                                          MachineBasicBlock::iterator InsertPt,
-                                          uint64_t LoopSize,
-                                          ArrayRef<MCRegister> Work) {
+static void emitZeroizeLoop(MachineBasicBlock &MBB,
+                            MachineBasicBlock::iterator InsertPt,
+                            uint64_t LoopSize, ArrayRef<MCRegister> Work) {
   MachineFunction &MF = *MBB.getParent();
   const X86InstrInfo &TII = *MF.getSubtarget<X86Subtarget>().getInstrInfo();
   const X86MachineFunctionInfo &X86FI = *MF.getInfo<X86MachineFunctionInfo>();
@@ -1588,15 +1587,7 @@ static MachineBasicBlock *emitZeroizeLoop(MachineBasicBlock &MBB,
                false, Start);
   BuildMI(MBB, InsertPt, DL, TII.get(X86::MOV64ri32), Count).addImm(LoopSize);
 
-  auto *Body = MF.CreateMachineBasicBlock(MBB.getBasicBlock());
-  auto *Tail = MF.CreateMachineBasicBlock(MBB.getBasicBlock());
-  MF.insert(std::next(MBB.getIterator()), Body);
-  MF.insert(std::next(Body->getIterator()), Tail);
-  Tail->splice(Tail->end(), &MBB, InsertPt, MBB.end());
-  Tail->transferSuccessorsAndUpdatePHIs(&MBB);
-  MBB.addSuccessor(Body);
-  Body->addSuccessor(Body);
-  Body->addSuccessor(Tail);
+  auto *Body = createStackZeroizeLoop(*InsertPt);
   emitZeroizeStore(*Body, Body->end(), Ptr, 0);
   BuildMI(*Body, Body->end(), DL, TII.get(X86::ADD64ri8), Ptr)
       .addReg(Ptr)
@@ -1607,7 +1598,6 @@ static MachineBasicBlock *emitZeroizeLoop(MachineBasicBlock &MBB,
   BuildMI(*Body, Body->end(), DL, TII.get(X86::JCC_1))
       .addMBB(Body)
       .addImm(X86::COND_NE);
-  return Tail;
 }
 
 namespace {
@@ -1786,8 +1776,8 @@ void X86FrameLowering::emitZeroizeStack(MachineBasicBlock &MBB,
 
   // Keep the topmost save slots intact through the loop so that each new
   // basic-block section starts with the ordinary saved-register unwind rules.
-  uint64_t LoopSize = Size > 64 ? alignDown(Size - SaveSize, 8) : 0;
-  MachineBasicBlock *Tail = &MBB;
+  uint64_t LoopSize =
+      Size > StackZeroizeUnrollLimit ? alignDown(Size - SaveSize, 8) : 0;
   std::optional<ZeroizeStringStoreRegs> StringStore;
   if (LoopSize && LoopSize >= ZeroizeStackStringStoreThreshold)
     StringStore = getZeroizeStringStoreRegs(MBB, InsertPt);
@@ -1807,9 +1797,10 @@ void X86FrameLowering::emitZeroizeStack(MachineBasicBlock &MBB,
     }
     for (MCRegister Reg : *Work)
       ScratchRegs.set(Reg);
-    Tail = emitZeroizeLoop(MBB, InsertPt, LoopSize, *Work);
+    emitZeroizeLoop(MBB, InsertPt, LoopSize, *Work);
   }
 
+  MachineBasicBlock *Tail = InsertPt->getParent();
   restoreBeforeZeroize(*Tail, InsertPt);
   if (IsResume) {
     // The unwind rules recover these values from the physical registers.
@@ -1828,12 +1819,6 @@ void X86FrameLowering::emitZeroizeStack(MachineBasicBlock &MBB,
   if (X86FI.getAMXProgModel() == AMXProgModelEnum::ManagedRA)
     BuildMI(*Tail, InsertPt, InsertPt->getDebugLoc(), TII.get(X86::TILERELEASE))
         .setMIFlag(MachineInstr::FrameDestroy);
-
-  if (Tail == &MBB)
-    return;
-  MachineBasicBlock *Body = Tail->getSinglePredecessor();
-  assert(Body && "expected a single zeroization loop predecessor");
-  fullyRecomputeLiveIns({Tail, Body});
 }
 
 void X86FrameLowering::emitStackProbe(
