@@ -131,10 +131,12 @@ Makes programs 10x faster by doing Special New Thing.
 * LVI return hardening can reuse registers kept live solely to preserve emitted
   clears.
 
-* `llvm.zeroize` now lowers to a clearing sequence on x86-64 (LP64). Other
-  subtargets, segment-relative and 32-bit-pointer address spaces, and counts
-  that cannot be shown to fit are reported as unsupported rather than
-  reaching instruction selection.
+* `llvm.zeroize` now lowers to a clearing sequence on x86. It addresses and
+  counts in `%rdi` and `%rcx` on x86-64 (LP64), and in `%edi` and `%ecx` on
+  32-bit x86 and on the x32 ABI. Segment-relative address spaces, pointers
+  that are not as wide as those registers, counts that cannot be shown to fit
+  in them, and a reserved `EDI` on 32-bit x86 are reported as unsupported
+  rather than reaching instruction selection.
 
 ### Changes to the OCaml bindings
 

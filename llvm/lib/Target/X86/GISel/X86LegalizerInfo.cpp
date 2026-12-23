@@ -1058,7 +1058,14 @@ bool X86LegalizerInfo::legalizeZeroize(MachineInstr &MI,
                                        MachineRegisterInfo &MRI,
                                        LegalizerHelper &Helper) const {
   MachineIRBuilder &MIRBuilder = Helper.MIRBuilder;
-  const LLT S64 = LLT::scalar(64);
+
+  // The sequence addresses and counts in registers as wide as a pointer: %rdi
+  // and %rcx under LP64, %edi and %ecx everywhere else. x32 has the wider
+  // registers, but the string instruction that reads a 32-bit pointer as it
+  // stands is the one that counts in %ecx.
+  const bool Use64BitRegs = Subtarget.isTarget64BitLP64();
+  const unsigned RegBits = Use64BitRegs ? 64 : 32;
+  const LLT RegTy = LLT::scalar(RegBits);
 
   Register Dst = MI.getOperand(1).getReg();
   Register Len = MI.getOperand(2).getReg();
@@ -1068,36 +1075,42 @@ bool X86LegalizerInfo::legalizeZeroize(MachineInstr &MI,
   LLT DstTy = MRI.getType(Dst);
   LLT LenTy = MRI.getType(Len);
   unsigned AS = DstTy.getAddressSpace();
-  const char *Unsupported = nullptr;
+  std::string Unsupported;
 
-  if (!Subtarget.isTarget64BitLP64())
-    Unsupported = "has no clearing sequence on this subtarget; it is "
-                  "currently implemented for x86-64 (LP64) only";
+  if (!Subtarget.is64Bit() && Subtarget.isRegisterReservedByUser(X86::EDI))
+    // Outside 64-bit mode a reserved EDI is neither allocated nor saved by the
+    // prologue, so the sequence would destroy what the user keeps there.
+    Unsupported = "cannot clear a region while EDI is reserved: a string "
+                  "instruction takes its destination in no other register";
   else if (AS == X86AS::GS || AS == X86AS::FS || AS == X86AS::SS)
     // A string instruction writes ES:[RDI] and cannot override the destination
     // segment, so no encoding of rep;stosb reaches one.
     Unsupported = "cannot clear a segment-relative region: the clearing "
                   "sequence writes the ES segment, which a string instruction "
                   "cannot override";
-  else if (DstTy.getSizeInBits() != 64)
-    // A PTR32 pointer is not an address until it is widened, and this
-    // legalizer models p0 only, so it cannot widen one. SelectionDAG rejects
-    // it too, so the two agree rather than one falling back to the other.
-    Unsupported = "cannot clear a region whose pointer is not a 64-bit "
-                  "address";
-  else if (LenTy.getSizeInBits() > 64 && ![&] {
+  else if (DstTy.getSizeInBits() != RegBits)
+    // A pointer of any other width is not an address until it is converted: a
+    // PTR32 one under LP64, a PTR64 one elsewhere. This legalizer models p0
+    // only, so it cannot convert one. SelectionDAG rejects it too, so the two
+    // agree rather than one falling back to the other.
+    Unsupported = ("cannot clear a region whose pointer is not a " +
+                   Twine(RegBits) + "-bit address")
+                      .str();
+  else if (LenTy.getSizeInBits() > RegBits && ![&] {
              auto C = getIConstantVRegVal(Len, MRI);
-             return C && C->isIntN(64);
+             return C && C->isIntN(RegBits);
            }())
     // Reject rather than truncate: quietly clearing less than was asked for is
     // the one answer this must not give. A constant that fits does not ask for
     // more, and is truncated below.
-    Unsupported = "cannot clear a region whose length does not fit in 64 "
-                  "bits, which is as far as the clearing sequence can count";
+    Unsupported = ("cannot clear a region whose length does not fit in " +
+                   Twine(RegBits) +
+                   " bits, which is as far as the clearing sequence can count")
+                      .str();
 
   // Say so rather than reporting the intrinsic as unlegalizable, which reads as
   // a compiler bug. Wording matches X86ISelLowering so one test covers both.
-  if (Unsupported) {
+  if (!Unsupported.empty()) {
     MachineFunction &MF = *MI.getMF();
     MF.getFunction().getContext().diagnose(DiagnosticInfoUnsupported(
         MF.getFunction(), Twine("llvm.zeroize ") + Unsupported,
@@ -1106,19 +1119,19 @@ bool X86LegalizerInfo::legalizeZeroize(MachineInstr &MI,
     return true;
   }
 
-  // rep;stosb reads all of %rcx, so a narrower count is zero-extended. A wider
-  // one only reaches here as a constant whose value fits, so truncating it
-  // loses nothing.
-  if (LenTy.getSizeInBits() < 64)
-    Len = MIRBuilder.buildZExt(S64, Len).getReg(0);
-  else if (LenTy.getSizeInBits() > 64)
-    Len = MIRBuilder.buildTrunc(S64, Len).getReg(0);
+  // rep;stosb reads all of the count register, so a narrower count is
+  // zero-extended. A wider one only reaches here as a constant whose value
+  // fits, so truncating it loses nothing.
+  if (LenTy.getSizeInBits() < RegBits)
+    Len = MIRBuilder.buildZExt(RegTy, Len).getReg(0);
+  else if (LenTy.getSizeInBits() > RegBits)
+    Len = MIRBuilder.buildTrunc(RegTy, Len).getReg(0);
 
-  MIRBuilder.buildCopy(Register(X86::RCX), Len);
-  MIRBuilder.buildCopy(Register(X86::RDI), Dst);
+  MIRBuilder.buildCopy(Register(Use64BitRegs ? X86::RCX : X86::ECX), Len);
+  MIRBuilder.buildCopy(Register(Use64BitRegs ? X86::RDI : X86::EDI), Dst);
 
   // Emit the pseudo, not the sequence. It stays opaque until emission.
-  MIRBuilder.buildInstr(X86::ZEROIZE64);
+  MIRBuilder.buildInstr(Use64BitRegs ? X86::ZEROIZE64 : X86::ZEROIZE32);
 
   MI.eraseFromParent();
   return true;

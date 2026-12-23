@@ -488,6 +488,13 @@ let Defs = [RCX,RDI], isCodeGenOnly = 1 in {
 let isPseudo = 1, isCodeGenOnly = 1, hasSideEffects = 1, mayStore = 1,
     Defs = [EAX,RCX,RDI], Uses = [RCX,RDI] in
 def ZEROIZE64 : PseudoI<(outs), (ins), []>, Requires<[IsLP64]>;
+
+// The same for the %ecx bytes at %edi, wherever a pointer is 32 bits wide:
+// 32-bit and 16-bit mode, and x32. It becomes the rep;stosb that addresses
+// through %edi, which x32 encodes with an address-size prefix.
+let isPseudo = 1, isCodeGenOnly = 1, hasSideEffects = 1, mayStore = 1,
+    Defs = [EAX,ECX,EDI], Uses = [ECX,EDI] in
+def ZEROIZE32 : PseudoI<(outs), (ins), []>, Requires<[NotLP64]>;
 } // SchedRW
 
 //===----------------------------------------------------------------------===//
