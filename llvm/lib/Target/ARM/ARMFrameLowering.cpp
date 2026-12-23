@@ -134,6 +134,7 @@
 #include "llvm/CodeGen/MachineModuleInfo.h"
 #include "llvm/CodeGen/MachineOperand.h"
 #include "llvm/CodeGen/MachineRegisterInfo.h"
+#include "llvm/CodeGen/RegisterClearing.h"
 #include "llvm/CodeGen/RegisterScavenging.h"
 #include "llvm/CodeGen/TargetInstrInfo.h"
 #include "llvm/CodeGen/TargetRegisterInfo.h"
@@ -2215,6 +2216,44 @@ void ARMFrameLowering::emitZeroizeFlags(MachineBasicBlock &MBB,
   ClearedRegs.set(ARM::CPSR);
 }
 
+// Sibling FP lanes are already selected independently. Narrow integers
+// share R0 with unused bits unless the ABI requires an extended result.
+static void clearScalarReturnBits(MachineBasicBlock &MBB,
+                                  MachineBasicBlock::iterator MBBI, DebugLoc DL,
+                                  const ARMSubtarget &STI,
+                                  const ARMBaseInstrInfo &TII) {
+  const Function &F = MBB.getParent()->getFunction();
+  const Type *Ty = F.getReturnType();
+  if (!Ty->isIntegerTy() || Ty->getIntegerBitWidth() >= 32 ||
+      F.hasRetAttribute(Attribute::SExt) ||
+      F.hasRetAttribute(Attribute::ZExt) ||
+      !canClearReturnRegisterBits(*MBBI, ARM::R0, ARM::R0))
+    return;
+  unsigned Bits = Ty->getIntegerBitWidth();
+  if (STI.hasV6Ops() && (Bits == 8 || Bits == 16)) {
+    unsigned Opc = STI.isThumb() ? (Bits == 8 ? ARM::tUXTB : ARM::tUXTH)
+                                 : (Bits == 8 ? ARM::UXTB : ARM::UXTH);
+    auto MIB = BuildMI(MBB, MBBI, DL, TII.get(Opc), ARM::R0).addReg(ARM::R0);
+    if (!STI.isThumb())
+      MIB.addImm(0);
+    MIB.add(predOps(ARMCC::AL));
+  } else if (STI.isThumb()) {
+    for (unsigned Opc : {ARM::tLSLri, ARM::tLSRri})
+      BuildMI(MBB, MBBI, DL, TII.get(Opc), ARM::R0)
+          .add(t1CondCodeOp(true))
+          .addReg(ARM::R0)
+          .addImm(32 - Bits)
+          .add(predOps(ARMCC::AL));
+  } else {
+    for (auto Shift : {ARM_AM::lsl, ARM_AM::lsr})
+      BuildMI(MBB, MBBI, DL, TII.get(ARM::MOVsi), ARM::R0)
+          .addReg(ARM::R0)
+          .addImm(ARM_AM::getSORegOpc(Shift, 32 - Bits))
+          .add(predOps(ARMCC::AL))
+          .add(condCodeOp());
+  }
+}
+
 void ARMFrameLowering::emitZeroCallUsedRegs(BitVector RegsToZero,
                                             MachineBasicBlock &MBB,
                                             MachineBasicBlock::iterator MBBI,
@@ -2406,6 +2445,9 @@ void ARMFrameLowering::emitZeroCallUsedRegs(BitVector RegsToZero,
       return;
     }
   }
+
+  if (MBBI != MBB.end())
+    clearScalarReturnBits(MBB, MBBI, DL, STI, TII);
 
   // The general-purpose registers first, so that the zero source is in place
   // for the steps below that read it.

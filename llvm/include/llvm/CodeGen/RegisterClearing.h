@@ -1,4 +1,4 @@
-//===- RegisterClearing.h --------------------===//
+//===- RegisterClearing.h - Register clearing at exits ---------*- C++ -*-===//
 //
 // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
@@ -6,8 +6,8 @@
 //
 //===----------------------------------------------------------------------===//
 
-#ifndef LLVM_LIB_CODEGEN_REGISTERCLEARING_H
-#define LLVM_LIB_CODEGEN_REGISTERCLEARING_H
+#ifndef LLVM_CODEGEN_REGISTERCLEARING_H
+#define LLVM_CODEGEN_REGISTERCLEARING_H
 
 #include "llvm/ADT/BitVector.h"
 #include "llvm/CodeGen/MachineBasicBlock.h"
@@ -15,6 +15,13 @@
 
 namespace llvm {
 class RegScavenger;
+
+/// Check whether the combined stack, flags and register clearing request
+/// permits a write to FullReg that preserves Result. Result must be a
+/// defined operand of an ordinary return.
+/// A wider live alias or a callee-save obligation precludes the write.
+LLVM_ABI bool canClearReturnRegisterBits(const MachineInstr &Exit,
+                                         MCRegister Result, MCRegister FullReg);
 
 /// Retain the complete physical registers in \p Regs through the remaining
 /// clearing steps. Preserve genuine operands of \p ExitMI and honor the

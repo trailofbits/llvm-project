@@ -2690,6 +2690,27 @@ fn -> other_fn -> other_fn ; fn is norecurse
     a live `AL` return can coexist with clearing `AH` and the remaining upper
     bits of `RAX`.
 
+    A return value can occupy only part of a register. Unless the target
+    explicitly clears the remaining bits, they can retain protected data.
+    For example, returning a scalar from a vector can leave other elements
+    in the same register. Bits required by the calling convention, including
+    any required sign or zero extension, are part of the result.
+
+    At ordinary returns with `"zero-call-used-regs"="all"`, `"zeroize-stack"`
+    and `"zeroize-flags"` together, the following targets also clear unused
+    bits of scalar results when the rest of the register is free to overwrite:
+
+    - x86-64 clears unused bits of integer results in `RAX` and, with SSE2,
+      of `float` and `double` results in `XMM0`.
+    - AArch64 clears unused bits of integer results in `X0` and of `float`
+      and `double` results in `V0`.
+    - ARM clears unused bits of narrow integer results in `R0`. For VFP
+      returns it clears eligible registers disjoint from the result, such
+      as `S1` when returning a `float` in `S0`.
+
+    This does not guarantee clearing of padding in aggregate results or
+    unused bits of results split across multiple registers.
+
     On x86-64 with the System V calling convention, `"all"` clears eligible
     vector and mask registers according to the function's own target features:
 

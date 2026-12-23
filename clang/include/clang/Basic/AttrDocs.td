@@ -8918,9 +8918,18 @@ protocol. An exception that propagates directly out of a call without a
 cleanup bypasses clearing. See the LLVM IR
 ``zeroize-stack`` and ``zeroize-flags`` documentation for the target limits.
 Register clearing uses the target implementation of ``zero_call_used_regs("all")``.
-Return-value registers and registers preserved by the calling convention are
-excluded. Floating-point control/status registers are not cleared by the flags
-request.
+The return value, its required sign or zero extension, and registers preserved
+by the calling convention are excluded. When a result occupies only part of a
+register, unused bits can retain protected data. For example, returning one
+element of a vector can leave other elements in the return register.
+
+On supported ordinary returns, x86-64 and AArch64 also clear unused bits of
+single-register integer results and of ``float`` and ``double`` results in the
+first vector register (with SSE2 on x86-64). ARM clears unused bits of narrow
+integer results in R0 and eligible floating-point registers that do not
+overlap the result. These clears must preserve other live values. Do not rely
+on clearing of padding in aggregates or unused bits in multi-register results.
+The flags request does not clear floating-point control or status registers.
 
 On X86, the function's target features, execution mode, and calling convention
 limit register clearing for vectors and masks. AMX tiles are excluded from
