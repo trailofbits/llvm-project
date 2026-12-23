@@ -1840,6 +1840,13 @@ void PEIImpl::emitClearingStep(ClearingStep Step, const ExitClearingPlan &Plan,
   switch (Step) {
   case ClearingStep::ClearStack:
     TFI.emitZeroizeStack(MBB, InsertPt, ScratchRegs);
+    // A clearing loop moves the exit to its fallthrough block. The target
+    // has now emitted the entire tail, including any implicit exit uses.
+    if (MachineBasicBlock *Tail = ExitMI.getParent(); Tail != &MBB) {
+      MachineBasicBlock *Body = Tail->getSinglePredecessor();
+      assert(Body && "expected a single clearing loop predecessor");
+      fullyRecomputeLiveIns({Tail, Body});
+    }
     InsertPt = getClearingInsertPoint(*ExitMI.getParent(), ExitMI);
     break;
 

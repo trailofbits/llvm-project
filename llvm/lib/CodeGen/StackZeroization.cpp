@@ -9,12 +9,29 @@
 #include "llvm/CodeGen/StackZeroization.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/bit.h"
+#include "llvm/CodeGen/MachineBasicBlock.h"
+#include "llvm/CodeGen/MachineFunction.h"
 #include <algorithm>
 #include <iterator>
 #include <limits>
 #include <tuple>
 
 using namespace llvm;
+
+MachineBasicBlock *llvm::createStackZeroizeLoop(MachineInstr &SplitBefore) {
+  MachineBasicBlock &Entry = *SplitBefore.getParent();
+  MachineFunction &MF = *Entry.getParent();
+  auto *Body = MF.CreateMachineBasicBlock(Entry.getBasicBlock());
+  auto *Tail = MF.CreateMachineBasicBlock(Entry.getBasicBlock());
+  MF.insert(std::next(Entry.getIterator()), Body);
+  MF.insert(std::next(Body->getIterator()), Tail);
+  Tail->splice(Tail->end(), &Entry, SplitBefore.getIterator(), Entry.end());
+  Tail->transferSuccessorsAndUpdatePHIs(&Entry);
+  Entry.addSuccessor(Body);
+  Body->addSuccessor(Body);
+  Body->addSuccessor(Tail);
+  return Body;
+}
 
 static Expected<int64_t> getRangeEnd(const StackZeroizeRange &Range) {
   // Unsigned subtraction also represents the distance from a negative offset

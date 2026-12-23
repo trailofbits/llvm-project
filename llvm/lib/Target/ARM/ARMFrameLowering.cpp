@@ -122,7 +122,6 @@
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/CodeGen/CFIInstBuilder.h"
-#include "llvm/CodeGen/LivePhysRegs.h"
 #include "llvm/CodeGen/LiveRegUnits.h"
 #include "llvm/CodeGen/MachineBasicBlock.h"
 #include "llvm/CodeGen/MachineConstantPool.h"
@@ -135,6 +134,7 @@
 #include "llvm/CodeGen/MachineOperand.h"
 #include "llvm/CodeGen/MachineRegisterInfo.h"
 #include "llvm/CodeGen/RegisterScavenging.h"
+#include "llvm/CodeGen/StackZeroization.h"
 #include "llvm/CodeGen/TargetInstrInfo.h"
 #include "llvm/CodeGen/TargetRegisterInfo.h"
 #include "llvm/CodeGen/TargetSubtargetInfo.h"
@@ -1746,7 +1746,7 @@ void ARMFrameLowering::emitZeroizeStack(MachineBasicBlock &MBB,
     if ((!Cleanup || (R != ARM::R1 && R != ARM::R2)) &&
         !MF.getRegInfo().isReserved(R) && Live.available(R))
       Work.push_back(R);
-  const bool Loop = Size > 64 && !Cleanup;
+  const bool Loop = Size > StackZeroizeUnrollLimit && !Cleanup;
   MCRegister End;
   if (Loop) {
     if (!MF.getRegInfo().isReserved(ARM::R12) && Live.available(ARM::R12))
@@ -1844,23 +1844,12 @@ void ARMFrameLowering::emitZeroizeStack(MachineBasicBlock &MBB,
             MachineMemOperand::MOStore | MachineMemOperand::MOVolatile, 4,
             Align(4)));
   };
-  MachineBasicBlock *Tail = &MBB;
   if (!Loop) {
     for (unsigned Offset = 0; Offset < Size; Offset += 4)
       Store(MBB, InsertPt, Offset);
     Address(Ptr, Size);
   } else {
-    // Move the original return to a fresh block. The coordinator follows the
-    // exit instruction and emits register clearing there after this loop.
-    Tail = MF.CreateMachineBasicBlock(MBB.getBasicBlock());
-    auto *Body = MF.CreateMachineBasicBlock(MBB.getBasicBlock());
-    MF.insert(std::next(MBB.getIterator()), Body);
-    MF.insert(std::next(Body->getIterator()), Tail);
-    Tail->splice(Tail->end(), &MBB, InsertPt, MBB.end());
-    Tail->transferSuccessorsAndUpdatePHIs(&MBB);
-    MBB.addSuccessor(Body);
-    Body->addSuccessor(Body);
-    Body->addSuccessor(Tail);
+    auto *Body = createStackZeroizeLoop(*InsertPt);
     Store(*Body, Body->end(), 0);
     auto I = Body->end();
     if (STI.isThumb1Only())
@@ -1882,12 +1871,8 @@ void ARMFrameLowering::emitZeroizeStack(MachineBasicBlock &MBB,
         .addMBB(Body)
         .addImm(ARMCC::NE)
         .addReg(ARM::CPSR);
-    InsertPt = Tail->begin();
-    // Preserve return live-outs through both the loop and its continuation.
-    recomputeLiveIns(*Tail);
-    recomputeLiveIns(*Body);
-    recomputeLiveIns(*Body);
   }
+  MachineBasicBlock *Tail = InsertPt->getParent();
   if (Cleanup) {
     // Keep the original allocation and restored context until the private
     // helper has recorded them below the erased interval.
@@ -1920,13 +1905,6 @@ void ARMFrameLowering::emitZeroizeStack(MachineBasicBlock &MBB,
     Copy(*Tail, InsertPt, ARM::SP, Ptr);
     CFIInstBuilder(*Tail, InsertPt, MachineInstr::FrameDestroy)
         .buildDefCFA(ARM::SP, 0);
-  }
-  if (Loop) {
-    recomputeLiveIns(*Tail);
-    for (MachineBasicBlock *Pred : Tail->predecessors()) {
-      recomputeLiveIns(*Pred);
-      recomputeLiveIns(*Pred);
-    }
   }
 }
 

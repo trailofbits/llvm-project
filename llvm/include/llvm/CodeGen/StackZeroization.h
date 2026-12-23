@@ -1,4 +1,4 @@
-//===- StackZeroization.h - Stack clearing coverage -------------*- C++ -*-===//
+//===- StackZeroization.h - Stack clearing ----------------------*- C++ -*-===//
 //
 // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
@@ -17,6 +17,19 @@
 #include <cstdint>
 
 namespace llvm {
+
+class MachineBasicBlock;
+class MachineInstr;
+
+/// Maximum fixed frame size to clear with straight-line stores when a loop
+/// is available. Targets may reserve part of the frame for a separate clear.
+inline constexpr unsigned StackZeroizeUnrollLimit = 64;
+
+/// Split the exit block before SplitBefore and return the empty loop body.
+/// Emit the target's store, advance, test and conditional backedge there.
+/// The loop falls through to SplitBefore's new parent. PEI recomputes live-ins
+/// after the target has finished emitting the continuation.
+LLVM_ABI MachineBasicBlock *createStackZeroizeLoop(MachineInstr &SplitBefore);
 
 /// A fixed byte range [Offset, Offset + Size) in one stack address domain.
 /// Offsets use a stable origin shared by all ranges with the same StackID:
