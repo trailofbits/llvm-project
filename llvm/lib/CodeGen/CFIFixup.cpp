@@ -17,7 +17,8 @@
 // * The function possibly contains multiple epilogue blocks, where each
 //   epilogue block is complete and self-contained, i.e. CSR restore
 //   instructions (and the corresponding CFI instructions)
-//   are not split across two or more blocks.
+//   are not split across two or more blocks. A stack clearing loop can
+//   separate the register restores from the final release of the frame.
 // * CFI instructions are not contained in any loops.
 
 // Thus, during execution, at the beginning and at the end of each basic block,
@@ -99,11 +100,8 @@ static bool isPrologueCFIInstruction(const MachineInstr &MI) {
          MI.getFlag(MachineInstr::FrameSetup);
 }
 
-static bool containsEpilogue(const MachineBasicBlock &MBB) {
-  return llvm::any_of(llvm::reverse(MBB), [](const auto &MI) {
-    return MI.getOpcode() == TargetOpcode::CFI_INSTRUCTION &&
-           MI.getFlag(MachineInstr::FrameDestroy);
-  });
+static bool isEpilogueCFIInstruction(const MachineInstr &MI) {
+  return MI.isCFIInstruction() && MI.getFlag(MachineInstr::FrameDestroy);
 }
 
 static MachineBasicBlock *
@@ -139,11 +137,17 @@ struct BlockFlags {
 // Most functions will have <= 32 basic blocks.
 using BlockFlagsVector = SmallVector<BlockFlags, 32>;
 
+// Map blocks in a stack clearing loop and its continuation to the block
+// containing the register restores. Most functions need no extra storage.
+using SplitEpilogues = SmallDenseMap<unsigned, const MachineBasicBlock *>;
+
 // Computes the frame information for each block in the function. Frame info
 // for a block is inferred from its predecessors.
-static BlockFlagsVector
-computeBlockInfo(const MachineFunction &MF,
-                 const MachineBasicBlock *PrologueBlock) {
+static BlockFlagsVector computeBlockInfo(const MachineFunction &MF,
+                                         const MachineBasicBlock *PrologueBlock,
+                                         SplitEpilogues &Epilogues) {
+  const bool TrackClearing =
+      MF.hasBBSections() && MF.getFunction().hasZeroizeStack();
   BlockFlagsVector BlockInfo(MF.getNumBlockIDs());
   BlockInfo[0].Reachable = true;
   BlockInfo[0].StrongNoFrameOnEntry = true;
@@ -159,12 +163,19 @@ computeBlockInfo(const MachineFunction &MF,
     bool HasEpilogue = false;
 
     if (Info.HasFrameOnEntry || HasPrologue)
-      HasEpilogue = containsEpilogue(*MBB);
+      HasEpilogue = llvm::any_of(reverse(*MBB), isEpilogueCFIInstruction);
 
     // If the function has a call frame at the entry of the current block or the
     // current block contains the prologue, then the function has a call frame
     // at the exit of the block, unless the block contains the epilogue.
     Info.HasFrameOnExit = (Info.HasFrameOnEntry || HasPrologue) && !HasEpilogue;
+
+    // A clearing loop has a single entry and does not change the frame.
+    // Carry the partial epilogue through any branch blocks introduced by
+    // section splitting, as well as through the loop itself.
+    const MachineBasicBlock *Epilogue = nullptr;
+    if (TrackClearing && !Info.HasFrameOnExit && !MBB->succ_empty())
+      Epilogue = HasEpilogue ? MBB : Epilogues.lookup(MBB->getNumber());
 
     // Set the successors' state on entry.
     for (MachineBasicBlock *Succ : MBB->successors()) {
@@ -173,6 +184,8 @@ computeBlockInfo(const MachineFunction &MF,
       SuccInfo.StrongNoFrameOnEntry |=
           Info.StrongNoFrameOnEntry && !HasPrologue;
       SuccInfo.HasFrameOnEntry = Info.HasFrameOnExit;
+      if (Epilogue)
+        Epilogues[Succ->getNumber()] = Epilogue;
     }
   }
 
@@ -244,8 +257,8 @@ static InsertionPoint cloneCfiPrologue(const InsertionPoint &PrologueEnd,
 static bool
 fixupBlock(MachineBasicBlock &CurrBB, const BlockFlagsVector &BlockInfo,
            SmallDenseMap<MBBSectionID, InsertionPoint> &InsertionPts,
-           const InsertionPoint &Prologue) {
-  const MachineFunction &MF = *CurrBB.getParent();
+           const InsertionPoint &Prologue, const SplitEpilogues &Epilogues) {
+  MachineFunction &MF = *CurrBB.getParent();
   const TargetFrameLowering &TFL = *MF.getSubtarget().getFrameLowering();
   const BlockFlags &Info = BlockInfo[CurrBB.getNumber()];
 
@@ -274,6 +287,20 @@ fixupBlock(MachineBasicBlock &CurrBB, const BlockFlagsVector &BlockInfo,
     }
   }
 #endif
+
+  if (CurrBB.isBeginSection()) {
+    if (const auto *Epilogue = Epilogues.lookup(CurrBB.getNumber())) {
+      // A fresh FDE inherits neither the prologue (including return
+      // address signing) nor the restores before the loop. Replay both
+      // at the same PC so no unwind row refers to erased save slots.
+      auto Start = CurrBB.begin();
+      cloneCfiPrologue(Prologue, {&CurrBB, Start});
+      for (const MachineInstr &MI : *Epilogue)
+        if (isEpilogueCFIInstruction(MI))
+          CurrBB.insert(Start, MF.CloneMachineInstr(&MI));
+      return true;
+    }
+  }
 
   if (HasFrame == NeedsFrame)
     return false;
@@ -315,7 +342,8 @@ static bool runImpl(MachineFunction &MF) {
   if (PrologueBlock == nullptr)
     return false;
 
-  BlockFlagsVector BlockInfo = computeBlockInfo(MF, PrologueBlock);
+  SplitEpilogues Epilogues;
+  BlockFlagsVector BlockInfo = computeBlockInfo(MF, PrologueBlock, Epilogues);
 
   // Walk the blocks of the function in "physical" order.
   // Every block inherits the frame state (as recorded in the unwind tables)
@@ -336,8 +364,8 @@ static bool runImpl(MachineFunction &MF) {
   // preceeds the prologue.
   for (MachineBasicBlock &MBB :
        make_range(std::next(PrologueBlock->getIterator()), MF.end())) {
-    Change |=
-        fixupBlock(MBB, BlockInfo, InsertionPts, {PrologueBlock, PrologueEnd});
+    Change |= fixupBlock(MBB, BlockInfo, InsertionPts,
+                         {PrologueBlock, PrologueEnd}, Epilogues);
   }
 
   return Change;
