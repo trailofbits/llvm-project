@@ -4617,13 +4617,40 @@ static unsigned GetScratchRegister(bool Is64Bit, bool IsLP64,
       CallingConvention == CallingConv::Fast ||
       CallingConvention == CallingConv::Tail) {
     if (IsNested)
-      report_fatal_error("Segmented stacks does not support fastcall with "
-                         "nested function.");
+      reportFatalUsageError("Segmented stacks does not support fastcall with "
+                            "nested function.");
     return Primary ? X86::EAX : X86::ECX;
   }
   if (IsNested)
     return Primary ? X86::EDX : X86::EAX;
   return Primary ? X86::ECX : X86::EAX;
+}
+
+/// Return true if any part of the value \p Reg holds on entry to \p MBB is
+/// read. Each part is followed until an instruction rewrites it, so a write
+/// to R11W followed by a read of R11W does not read an argument in R11D.
+static bool isEntryValueRead(const MachineBasicBlock &MBB, MCRegister Reg,
+                             const TargetRegisterInfo &TRI) {
+  LiveRegUnits Unwritten(TRI);
+  Unwritten.addReg(Reg);
+  for (const MachineInstr &MI : MBB.instrs()) {
+    if (MI.isDebugOrPseudoInstr())
+      continue;
+    for (const MachineOperand &MO : MI.operands())
+      if (MO.isReg() && MO.getReg().isPhysical() && MO.readsReg() &&
+          !Unwritten.available(MO.getReg()))
+        return true;
+    for (const MachineOperand &MO : MI.operands())
+      if (MO.isReg() && MO.getReg().isPhysical() && MO.isDef())
+        Unwritten.removeReg(MO.getReg());
+    if (Unwritten.empty())
+      return false;
+  }
+  for (const MachineBasicBlock *Succ : MBB.successors())
+    for (const MachineBasicBlock::RegisterMaskPair &LiveIn : Succ->liveins())
+      if (!Unwritten.available(LiveIn.PhysReg))
+        return true;
+  return false;
 }
 
 // The stack limit in the TCB is set to this many bytes above the actual stack
@@ -4641,16 +4668,12 @@ void X86FrameLowering::adjustForSegmentedStacks(
   // at the right place and update the branches to PrologueMBB.
   assert(&(*MF.begin()) == &PrologueMBB && "Shrink-wrapping not supported yet");
 
-  unsigned ScratchReg = GetScratchRegister(Is64Bit, IsLP64, MF, true);
-  assert(!MF.getRegInfo().isLiveIn(ScratchReg) &&
-         "Scratch register is live-in");
-
   if (MF.getFunction().isVarArg())
-    report_fatal_error("Segmented stacks do not support vararg functions.");
+    reportFatalUsageError("Segmented stacks do not support vararg functions.");
   if (!STI.isTargetLinux() && !STI.isTargetDarwin() && !STI.isTargetWin32() &&
       !STI.isTargetWin64() && !STI.isTargetFreeBSD() &&
       !STI.isTargetDragonFly())
-    report_fatal_error("Segmented stacks not supported on this platform.");
+    reportFatalUsageError("Segmented stacks not supported on this platform.");
 
   // Eventually StackSize will be calculated by a link-time pass; which will
   // also decide whether checking code needs to be injected into this particular
@@ -4660,14 +4683,50 @@ void X86FrameLowering::adjustForSegmentedStacks(
   if (!MFI.needsSplitStackProlog())
     return;
 
+  if (!Is64Bit && STI.isTargetFreeBSD())
+    reportFatalUsageError("Segmented stacks not supported on FreeBSD i386.");
+
+  // When the frame size is less than 256 we just compare the stack
+  // boundary directly to the value of the stack pointer, per gcc.
+  bool CompareStackPointer = StackSize < kSplitStackAvailable;
+
+  // We need to know if the function has a nest argument only in 64 bit mode.
+  bool IsNested = Is64Bit && HasNestArgument(&MF);
+
+  // The registers written before the function body runs. An argument passed
+  // in one of them, such as the third i386 inreg argument in ECX or the
+  // eleventh preserve_none argument in R11, would be lost. __morestack itself
+  // preserves the other argument registers.
+  unsigned ScratchReg = GetScratchRegister(Is64Bit, IsLP64, MF, true);
+  SmallVector<MCRegister, 4> WrittenRegs;
+  // A larger frame computes the address to compare in the scratch register,
+  // and 32-bit Darwin always loads the TLS offset into it.
+  if (!CompareStackPointer || (!Is64Bit && STI.isTargetDarwin()))
+    WrittenRegs.push_back(ScratchReg);
+  // The 64-bit call to __morestack passes the frame size in R10 and the
+  // argument size in R11. A nest argument in R10 is kept in RAX across the
+  // call and restored.
+  if (Is64Bit) {
+    WrittenRegs.push_back(X86::R11);
+    WrittenRegs.push_back(IsNested ? X86::RAX : X86::R10);
+  }
+  // The function's live-in list can still name an argument that no
+  // instruction reads, so also require a read of the incoming value.
+  const MachineRegisterInfo &MRI = MF.getRegInfo();
+  auto HoldsArgument = [&](MCRegister Reg) {
+    return any_of(MRI.liveins(), [&](const auto &LiveIn) {
+      return TRI->regsOverlap(LiveIn.first, Reg) &&
+             (!MRI.tracksLiveness() ||
+              isEntryValueRead(PrologueMBB, LiveIn.first, *TRI));
+    });
+  };
+  if (any_of(WrittenRegs, HoldsArgument))
+    reportFatalUsageError("Segmented stacks do not support an argument in "
+                          "the scratch register.");
+
   MachineBasicBlock *allocMBB = MF.CreateMachineBasicBlock();
   MachineBasicBlock *checkMBB = MF.CreateMachineBasicBlock();
   X86MachineFunctionInfo *X86FI = MF.getInfo<X86MachineFunctionInfo>();
-  bool IsNested = false;
-
-  // We need to know if the function has a nest argument only in 64 bit mode.
-  if (Is64Bit)
-    IsNested = HasNestArgument(&MF);
 
   // The MOV R10, RAX needs to be in a different block, since the RET we emit in
   // allocMBB needs to be last (terminating) instruction.
@@ -4682,10 +4741,6 @@ void X86FrameLowering::adjustForSegmentedStacks(
 
   MF.push_front(allocMBB);
   MF.push_front(checkMBB);
-
-  // When the frame size is less than 256 we just compare the stack
-  // boundary directly to the value of the stack pointer, per gcc.
-  bool CompareStackPointer = StackSize < kSplitStackAvailable;
 
   // Read the limit off the current stacklet off the stack_guard location.
   if (Is64Bit) {
@@ -4705,7 +4760,7 @@ void X86FrameLowering::adjustForSegmentedStacks(
       TlsReg = X86::FS;
       TlsOffset = 0x20; // use tls_tcb.tcb_segstack
     } else {
-      report_fatal_error("Segmented stacks not supported on this platform.");
+      reportFatalUsageError("Segmented stacks not supported on this platform.");
     }
 
     if (CompareStackPointer)
@@ -4739,10 +4794,8 @@ void X86FrameLowering::adjustForSegmentedStacks(
     } else if (STI.isTargetDragonFly()) {
       TlsReg = X86::FS;
       TlsOffset = 0x10; // use tls_tcb.tcb_segstack
-    } else if (STI.isTargetFreeBSD()) {
-      report_fatal_error("Segmented stacks not supported on FreeBSD i386.");
     } else {
-      report_fatal_error("Segmented stacks not supported on this platform.");
+      reportFatalUsageError("Segmented stacks not supported on this platform.");
     }
 
     if (CompareStackPointer)

@@ -205,7 +205,7 @@ bool AArch64FunctionInfo::needsShadowCallStackPrologueEpilogue(
     return false;
 
   if (!MF.getSubtarget<AArch64Subtarget>().isXRegisterReserved(18))
-    report_fatal_error("Must reserve x18 to use shadow call stack");
+    reportFatalUsageError("Must reserve x18 to use shadow call stack");
 
   return true;
 }
