@@ -824,14 +824,22 @@ static bool clearScalarReturnBits(MachineBasicBlock &MBB,
     unsigned Bits = Ty->getIntegerBitWidth();
     if (Bits >= 64)
       return false;
-    MCRegister Reg = Bits <= 8    ? X86::AL
-                     : Bits <= 16 ? X86::AX
-                     : Bits <= 32 ? X86::EAX
-                                  : X86::RAX;
-    if (!canClearReturnRegisterBits(*Ret, Reg, X86::RAX))
+    // SelectionDAG can promote an extended i3 or i9 result to EAX while
+    // GlobalISel uses AL or AX. Read only the physical operand of the RET.
+    MCRegister Reg;
+    unsigned Width = 0;
+    for (unsigned W : {8, 16, 32, 64}) {
+      MCRegister R = getX86SubSuperRegister(X86::RAX, W);
+      if (W >= Bits && Ret->readsRegister(R, /*TRI=*/nullptr)) {
+        Reg = R;
+        Width = W;
+        break;
+      }
+    }
+    if (!Reg || !canClearReturnRegisterBits(*Ret, Reg, X86::RAX))
       return false;
     bool Signed = F.hasRetAttribute(Attribute::SExt);
-    if (Bits > 32) {
+    if (Width == 64) {
       if (!Signed)
         for (unsigned Opc : {X86::SHL64ri, X86::SHR64ri})
           BuildMI(MBB, Ret, DL, TII.get(Opc), Reg)
@@ -841,20 +849,21 @@ static bool clearScalarReturnBits(MachineBasicBlock &MBB,
     }
     // Extend the live byte or word before reading EAX. For non-standard
     // widths the promoted register can itself have unused high bits.
-    if (Bits <= 16) {
-      unsigned Opc = Bits <= 8 ? (Signed ? X86::MOVSX32rr8 : X86::MOVZX32rr8)
-                               : (Signed ? X86::MOVSX32rr16 : X86::MOVZX32rr16);
+    if (Width <= 16) {
+      unsigned Opc = Width == 8
+                         ? (Signed ? X86::MOVSX32rr8 : X86::MOVZX32rr8)
+                         : (Signed ? X86::MOVSX32rr16 : X86::MOVZX32rr16);
       BuildMI(MBB, Ret, DL, TII.get(Opc), X86::EAX).addReg(Reg);
     }
-    if (!Signed && Bits != 8 && Bits != 16 && Bits != 32)
+    if (!Signed && Bits < Width)
       BuildMI(MBB, Ret, DL, TII.get(X86::AND32ri), X86::EAX)
           .addReg(X86::EAX)
           .addImm(maskTrailingOnes<uint32_t>(Bits));
-    else if (Bits > 16)
+    else if (Width == 32)
       BuildMI(MBB, Ret, DL, TII.get(X86::MOV32rr), X86::EAX)
           .addReg(X86::EAX)
           .addReg(X86::RAX, RegState::ImplicitDefine);
-    return Bits <= 8;
+    return Width == 8;
   }
 
   if ((!Ty->isFloatTy() && !Ty->isDoubleTy()) || !STI.hasSSE2() ||
