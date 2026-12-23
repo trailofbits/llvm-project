@@ -38,6 +38,7 @@
 #include "llvm/IR/Attributes.h"
 #include "llvm/IR/DataLayout.h"
 #include "llvm/IR/DerivedTypes.h"
+#include "llvm/IR/DiagnosticInfo.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/Type.h"
 #include "llvm/IR/Value.h"
@@ -545,6 +546,15 @@ bool ARMCallLowering::lowerCall(MachineIRBuilder &MIRBuilder, CallLoweringInfo &
       .addImm(ArgAssigner.StackSize)
       .addImm(-1ULL)
       .add(predOps(ARMCC::AL));
+
+  // Clearing requires the caller's epilogue. Diagnose only after lowering
+  // succeeds, since SelectionDAG reports the conflict on fallback.
+  const Function &F = MF.getFunction();
+  if (Info.IsMustTailCall &&
+      (F.hasZeroizeStack() || F.hasFnAttribute("zeroize-flags")))
+    F.getContext().diagnose(DiagnosticInfoUnsupported(
+        F, "ARM stack or flags clearing does not support musttail",
+        MIRBuilder.getDL()));
 
   return true;
 }

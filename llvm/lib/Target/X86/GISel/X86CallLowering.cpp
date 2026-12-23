@@ -41,6 +41,7 @@
 #include "llvm/CodeGenTypes/MachineValueType.h"
 #include "llvm/IR/Attributes.h"
 #include "llvm/IR/DataLayout.h"
+#include "llvm/IR/DiagnosticInfo.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/Value.h"
 #include <cassert>
@@ -431,6 +432,14 @@ bool X86CallLowering::lowerCall(MachineIRBuilder &MIRBuilder,
   if (!Info.CanLowerReturn)
     insertSRetLoads(MIRBuilder, Info.OrigRet.Ty, Info.OrigRet.Regs,
                     Info.DemoteRegister, Info.DemoteStackIndex);
+
+  // Clearing requires the caller's epilogue. Diagnose only after lowering
+  // succeeds, since SelectionDAG reports the conflict on fallback.
+  if (Info.IsMustTailCall &&
+      (F.hasZeroizeStack() || F.hasFnAttribute("zeroize-flags")))
+    F.getContext().diagnose(DiagnosticInfoUnsupported(
+        F, "X86 stack or flags clearing does not support musttail",
+        MIRBuilder.getDL()));
 
   return true;
 }
