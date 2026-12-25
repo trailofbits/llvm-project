@@ -239,6 +239,7 @@
 #include "llvm/CodeGen/MachineOperand.h"
 #include "llvm/CodeGen/MachineRegisterInfo.h"
 #include "llvm/CodeGen/MachineVerifier.h"
+#include "llvm/CodeGen/RegisterClearing.h"
 #include "llvm/CodeGen/RegisterScavenging.h"
 #include "llvm/CodeGen/TargetInstrInfo.h"
 #include "llvm/CodeGen/TargetRegisterInfo.h"
@@ -1217,6 +1218,32 @@ static bool prepareFFRClear(const MachineFunction &MF, ExitStreamingMode Mode,
                   "overwriting a predicate needed at the exit");
 }
 
+// A forwarded scalar may never have been written at its return width.
+// Write it explicitly and retain the full definition through the exit.
+static void clearScalarReturnBits(MachineBasicBlock &MBB,
+                                  MachineBasicBlock::iterator Ret, DebugLoc DL,
+                                  const AArch64InstrInfo &TII) {
+  auto [Reg, FullReg, Bits] = getAArch64ScalarReturn(*MBB.getParent());
+  if (!Bits || !canClearReturnRegisterBits(*Ret, Reg, FullReg))
+    return;
+
+  if (FullReg == AArch64::X0) {
+    unsigned Opc = Reg == AArch64::W0 ? AArch64::UBFMWri : AArch64::UBFMXri;
+    auto MIB = BuildMI(MBB, Ret, DL, TII.get(Opc), Reg)
+                   .addReg(Reg)
+                   .addImm(0)
+                   .addImm(Bits - 1);
+    if (Reg == AArch64::W0)
+      MIB.addReg(FullReg, RegState::ImplicitDefine);
+    return;
+  }
+
+  unsigned Opc = Reg == AArch64::S0 ? AArch64::FMOVSr : AArch64::FMOVDr;
+  BuildMI(MBB, Ret, DL, TII.get(Opc), Reg)
+      .addReg(Reg)
+      .addReg(FullReg, RegState::ImplicitDefine);
+}
+
 void AArch64FrameLowering::emitZeroCallUsedRegs(
     BitVector RegsToZero, MachineBasicBlock &MBB,
     MachineBasicBlock::iterator MBBI, RegScavenger *) const {
@@ -1345,6 +1372,9 @@ void AArch64FrameLowering::emitZeroCallUsedRegs(
     }
     PredicatesToZero.reset();
   }
+
+  if (MBBI != ClearMBB->end())
+    clearScalarReturnBits(*ClearMBB, MBBI, DL, TII);
 
   // Zero out GPRs.
   for (MCRegister Reg : GPRsToZero.set_bits())

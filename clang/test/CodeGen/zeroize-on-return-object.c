@@ -17,10 +17,10 @@
 //
 // Both functions must still return their argument. On x86 the value moves to
 // EAX on entry and is parked in R11 while SAHF loads the cleared flags from AH.
-// On AArch64 and ARM it arrives in the return register, so the implicit check
-// in each RUN line rejects any instruction whose destination is that register.
-// The x86 implicit check does the same for any part of RAX outside the lines
-// matched below. The captures on AArch64 cannot name w0 or x0.
+// On AArch64 and ARM it arrives in the return register. The protected function
+// writes EAX or W0 back to itself to preserve the 32-bit result and clear the
+// upper half of RAX or X0. The implicit checks reject other unmatched writes
+// to the return register. The AArch64 captures cannot name w0 or x0.
 //
 // The protected prologue is matched line by line with its offsets so that the
 // clearing store is known to cover the slot: on AArch64 the slot is at sp+12
@@ -44,6 +44,7 @@ unsigned ordinary_return(unsigned input) {
 // X86-NEXT: movl %edi, %eax
 // X86-NEXT: movl $42, [[SLOT:-[0-9]+]](%rsp)
 // X86:      movl $0, [[SLOT]](%rsp)
+// X86:      movl %eax, %eax
 // X86:      xorl %edi, %edi
 // X86:      xorl %r11d, %r11d
 // X86:      xchgq %r11, %rax
@@ -64,6 +65,7 @@ unsigned ordinary_return(unsigned input) {
 // A64-NEXT: stp xzr, xzr, {{\[}}[[BASE]]{{\]}}
 // A64-NEXT: add [[BASE]], [[BASE]], #16
 // A64-NEXT: mov sp, [[BASE]]
+// A64:      lsr w0, w0, #0
 // A64:      mov x9, {{(xzr|#0)}}
 // A64:      mov x10, {{(xzr|#0)}}
 // A64:      msr NZCV, xzr

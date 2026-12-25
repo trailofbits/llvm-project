@@ -29,6 +29,7 @@
 #include "llvm/CodeGen/MachineInstrBuilder.h"
 #include "llvm/CodeGen/MachineModuleInfo.h"
 #include "llvm/CodeGen/MachineRegisterInfo.h"
+#include "llvm/CodeGen/RegisterClearing.h"
 #include "llvm/CodeGen/RegisterScavenging.h"
 #include "llvm/CodeGen/StackZeroization.h"
 #include "llvm/CodeGen/WinEHFuncInfo.h"
@@ -44,6 +45,7 @@
 #include "llvm/MC/MCSymbol.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/LEB128.h"
+#include "llvm/Support/MathExtras.h"
 #include "llvm/Target/TargetOptions.h"
 #include <cstdlib>
 #include <optional>
@@ -811,6 +813,77 @@ static MCRegister getZeroCallUsedVectorLane(const X86Subtarget &ST,
   return HasEncoding ? Lane : MCRegister();
 }
 
+// Return true when the scalar clear also handled an AH request.
+static bool clearScalarReturnBits(MachineBasicBlock &MBB,
+                                  MachineBasicBlock::iterator Ret, DebugLoc DL,
+                                  const X86Subtarget &STI,
+                                  const X86InstrInfo &TII) {
+  const Function &F = MBB.getParent()->getFunction();
+  const Type *Ty = F.getReturnType();
+  if (Ty->isIntegerTy()) {
+    unsigned Bits = Ty->getIntegerBitWidth();
+    if (Bits >= 64)
+      return false;
+    // SelectionDAG can promote an extended i3 or i9 result to EAX while
+    // GlobalISel uses AL or AX. Read only the physical operand of the RET.
+    MCRegister Reg;
+    unsigned Width = 0;
+    for (unsigned W : {8, 16, 32, 64}) {
+      MCRegister R = getX86SubSuperRegister(X86::RAX, W);
+      if (W >= Bits && Ret->readsRegister(R, /*TRI=*/nullptr)) {
+        Reg = R;
+        Width = W;
+        break;
+      }
+    }
+    if (!Reg || !canClearReturnRegisterBits(*Ret, Reg, X86::RAX))
+      return false;
+    bool Signed = F.hasRetAttribute(Attribute::SExt);
+    if (Width == 64) {
+      if (!Signed)
+        for (unsigned Opc : {X86::SHL64ri, X86::SHR64ri})
+          BuildMI(MBB, Ret, DL, TII.get(Opc), Reg)
+              .addReg(Reg)
+              .addImm(64 - Bits);
+      return false;
+    }
+    // Extend the live byte or word before reading EAX. For non-standard
+    // widths the promoted register can itself have unused high bits.
+    if (Width <= 16) {
+      unsigned Opc = Width == 8
+                         ? (Signed ? X86::MOVSX32rr8 : X86::MOVZX32rr8)
+                         : (Signed ? X86::MOVSX32rr16 : X86::MOVZX32rr16);
+      BuildMI(MBB, Ret, DL, TII.get(Opc), X86::EAX).addReg(Reg);
+    }
+    if (!Signed && Bits < Width)
+      BuildMI(MBB, Ret, DL, TII.get(X86::AND32ri), X86::EAX)
+          .addReg(X86::EAX)
+          .addImm(maskTrailingOnes<uint32_t>(Bits));
+    else if (Width == 32)
+      BuildMI(MBB, Ret, DL, TII.get(X86::MOV32rr), X86::EAX)
+          .addReg(X86::EAX)
+          .addReg(X86::RAX, RegState::ImplicitDefine);
+    return Width == 8;
+  }
+
+  if ((!Ty->isFloatTy() && !Ty->isDoubleTy()) || !STI.hasSSE2() ||
+      !canClearReturnRegisterBits(*Ret, X86::XMM0, X86::XMM0))
+    return false;
+  // Preserve the scalar bit pattern without using another register.
+  // VEX encodings also clear the lanes above XMM0.
+  if (Ty->isDoubleTy()) {
+    unsigned Opc = STI.hasAVX() ? X86::VMOVZPQILo2PQIrr : X86::MOVZPQILo2PQIrr;
+    BuildMI(MBB, Ret, DL, TII.get(Opc), X86::XMM0).addReg(X86::XMM0);
+  } else {
+    for (unsigned Opc : {STI.hasAVX() ? X86::VPSLLDQri : X86::PSLLDQri,
+                         STI.hasAVX() ? X86::VPSRLDQri : X86::PSRLDQri})
+      BuildMI(MBB, Ret, DL, TII.get(Opc), X86::XMM0)
+          .addReg(X86::XMM0)
+          .addImm(12);
+  }
+  return false;
+}
+
 // ST0-7 are reserved and FP7 is not allocatable; the x87 stack is requested
 // through FP0-6. Tiles and mask pairs are fixed registers. Unavailable register
 // files are excluded by X86RegisterInfo::isFixedRegister.
@@ -903,7 +976,11 @@ void X86FrameLowering::emitZeroCallUsedRegs(BitVector RegsToZero,
   if (WantX87)
     emitZeroCallUsedX87(MBB, MBBI, DL);
 
+  bool ClearedAH = STI.is64Bit() && MBBI != MBB.end() &&
+                   clearScalarReturnBits(MBB, MBBI, DL, STI, TII);
   for (auto [Reg, PreserveLowByte] : ByteRegsToZero) {
+    if (ClearedAH && Reg == X86::AH)
+      continue;
     if (PreserveLowByte) {
       // Preserve the live low byte and flags while clearing all upper bits.
       MCRegister Reg32 = getX86SubSuperRegister(Reg, 32);

@@ -58,6 +58,7 @@ jobs:
             llvm/test/CodeGen/AArch64/zeroize-signed-spill-catch.ll \
             llvm/test/CodeGen/AArch64/verify-zeroize-flags.mir \
             llvm/test/CodeGen/AArch64/verify-zeroized-registers.mir \
+            llvm/test/CodeGen/AArch64/verify-zeroized-scalar-return.mir \
             llvm/test/CodeGen/AArch64/verify-zeroized-upper-lanes.mir \
             llvm/test/CodeGen/AArch64/verify-zeroized-scs-resume.mir
 

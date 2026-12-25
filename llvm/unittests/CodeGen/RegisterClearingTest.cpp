@@ -6,7 +6,7 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "../../lib/CodeGen/RegisterClearing.h"
+#include "llvm/CodeGen/RegisterClearing.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/CodeGen/MachineFrameInfo.h"
@@ -204,6 +204,27 @@ protected:
     EXPECT_EQ(Errors, PreviousErrors + 1);
   }
 };
+
+TEST_P(RegisterClearingTest, PartialReturnRequiresExclusiveUse) {
+  MCRegister Result = reg(GetParam().ReturnValue);
+  MCRegister Full = reg(GetParam().FullReturnValue);
+  if (Result == Full)
+    GTEST_SKIP() << "Needs a partial return register";
+
+  MachineInstr &Ret = addExit().back();
+  MF->getFunction().addFnAttr("zero-call-used-regs", "all");
+  EXPECT_FALSE(canClearReturnRegisterBits(Ret, Result, Full));
+  MF->getFunction().addFnAttr("zeroize-flags");
+  EXPECT_TRUE(canClearReturnRegisterBits(Ret, Result, Full));
+
+  MachineOperand *Use = Ret.findRegisterUseOperand(Result, nullptr);
+  ASSERT_NE(Use, nullptr);
+  Use->setIsUndef(true);
+  EXPECT_FALSE(canClearReturnRegisterBits(Ret, Result, Full));
+  Use->setIsUndef(false);
+  Ret.addOperand(*MF, MachineOperand::CreateReg(Full, false, true));
+  EXPECT_FALSE(canClearReturnRegisterBits(Ret, Result, Full));
+}
 
 TEST_P(RegisterClearingTest, ScratchWithoutRegisterAttribute) {
   auto &MBB = addExit();

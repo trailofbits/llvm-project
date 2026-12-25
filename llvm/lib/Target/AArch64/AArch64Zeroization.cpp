@@ -334,6 +334,26 @@ bool llvm::clearsAArch64ExitScratch(const MachineFunction &MF, MCRegister Reg) {
   });
 }
 
+AArch64ScalarReturn llvm::getAArch64ScalarReturn(const MachineFunction &MF) {
+  const Function &F = MF.getFunction();
+  if (!F.hasZeroizeStack() || !F.hasFnAttribute("zeroize-flags"))
+    return {};
+  const Type *Ty = F.getReturnType();
+  if (Ty->isFloatTy())
+    return {AArch64::S0, AArch64::Q0, 32};
+  if (Ty->isDoubleTy())
+    return {AArch64::D0, AArch64::Q0, 64};
+  if (!Ty->isIntegerTy() || Ty->getIntegerBitWidth() >= 64)
+    return {};
+  unsigned Bits = Ty->getIntegerBitWidth();
+  // Preserve the sign extension through the ABI register.
+  if (F.hasRetAttribute(Attribute::SExt))
+    Bits = Bits <= 32 ? 32 : 64;
+  if (Bits == 64)
+    return {};
+  return {Bits <= 32 ? AArch64::W0 : AArch64::X0, AArch64::X0, Bits};
+}
+
 bool llvm::shouldVerifyAArch64ZeroizedRegisters(const MachineFunction &MF) {
   const Function &F = MF.getFunction();
   Attribute Regs = F.getFnAttribute("zero-call-used-regs");

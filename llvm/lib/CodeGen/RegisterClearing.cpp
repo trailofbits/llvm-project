@@ -6,7 +6,7 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "RegisterClearing.h"
+#include "llvm/CodeGen/RegisterClearing.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/iterator_range.h"
 #include "llvm/CodeGen/MachineFunction.h"
@@ -23,6 +23,34 @@
 #include "llvm/IR/LLVMContext.h"
 
 using namespace llvm;
+
+bool llvm::canClearReturnRegisterBits(const MachineInstr &Exit,
+                                      MCRegister Result, MCRegister FullReg) {
+  const MachineFunction &MF = *Exit.getMF();
+  const Function &F = MF.getFunction();
+  if (!F.hasZeroizeStack() || !F.hasFnAttribute("zeroize-flags") ||
+      getZeroCallUsedRegsKind(F) !=
+          ZeroCallUsedRegs::ZeroCallUsedRegsKind::All ||
+      !MF.getSubtarget().getFrameLowering()->isOrdinaryZeroizeReturn(Exit))
+    return false;
+
+  const TargetRegisterInfo &TRI = *MF.getSubtarget().getRegisterInfo();
+  bool Found = false;
+  for (const MachineOperand &MO : Exit.operands()) {
+    if (!MO.isReg() || !MO.getReg() || (MO.isUse() && MO.isUndef()) ||
+        !TRI.regsOverlap(MO.getReg(), FullReg))
+      continue;
+    if (!MO.isUse() || MO.getReg() != Result)
+      return false;
+    Found = true;
+  }
+  if (!Found || MF.getRegInfo().isReserved(FullReg))
+    return false;
+  for (const MCPhysReg *CS = MF.getRegInfo().getCalleeSavedRegs(); *CS; ++CS)
+    if (TRI.regsOverlap(*CS, FullReg))
+      return false;
+  return true;
+}
 
 static void excludeRegisterReads(const MachineInstr &MI, BitVector &Regs) {
   for (const MachineOperand &MO : MI.operands())
