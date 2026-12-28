@@ -277,6 +277,15 @@ bool AArch64TTIImpl::isMultiversionedFunction(const Function &F) const {
   return F.hasFnAttribute("fmv-features");
 }
 
+bool AArch64TTIImpl::useFastCCForInternalCall(Function &F) const {
+  if (!F.hasZeroizeStack())
+    return true;
+  // The zeroizing signed return supports only the C convention.
+  Attribute Sign = F.getFnAttribute("sign-return-address");
+  return !F.hasFnAttribute("ptrauth-returns") &&
+         (!Sign.isValid() || Sign.getValueAsString() == "none");
+}
+
 bool AArch64TTIImpl::areInlineCompatible(const Function *Caller,
                                          const Function *Callee) const {
   SMECallAttrs CallAttrs(*Caller, *Callee);

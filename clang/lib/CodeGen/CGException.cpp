@@ -481,12 +481,9 @@ void CodeGenFunction::EmitCXXThrowExpr(const CXXThrowExpr *E,
     EmitBlock(createBasicBlock("throw.cont"));
 }
 
-bool CodeGenModule::hasZeroizeEHABITarget(GlobalDecl GD) {
-  const llvm::Triple &Triple = getTriple();
-  if (!Triple.isTargetEHABICompatible() ||
-      getCodeGenOpts().hasDWARFExceptions())
-    return false;
-
+bool CodeGenModule::checkZeroizeTargetFeatures(GlobalDecl GD,
+                                               StringRef Features,
+                                               bool IfUnknown) {
   // Use the same attributes as the definition, even if an earlier declaration
   // created the IR function before we saw its target attribute.
   llvm::AttrBuilder Attrs(getLLVMContext());
@@ -494,17 +491,38 @@ bool CodeGenModule::hasZeroizeEHABITarget(GlobalDecl GD) {
   StringRef CPU = Attrs.getAttribute("target-cpu").getValueAsString();
   StringRef FS = Attrs.getAttribute("target-features").getValueAsString();
 
-  // Resolve CPU defaults and transitive feature dependencies just as the ARM
-  // backend does. The presence of an architecture name alone is insufficient.
+  // Resolve CPU defaults and transitive feature dependencies just as the
+  // backend does. The presence of a feature name alone is insufficient.
   std::string Error;
   const llvm::Target *Target =
-      llvm::TargetRegistry::lookupTarget(Triple, Error);
+      llvm::TargetRegistry::lookupTarget(getTriple(), Error);
   std::unique_ptr<llvm::MCSubtargetInfo> STI(
-      Target ? Target->createMCSubtargetInfo(Triple, CPU, FS) : nullptr);
+      Target ? Target->createMCSubtargetInfo(getTriple(), CPU, FS) : nullptr);
+  return STI ? STI->checkFeatures(Features) : IfUnknown;
+}
+
+bool CodeGenModule::hasZeroizeEHABITarget(GlobalDecl GD) {
+  if (!getTriple().isTargetEHABICompatible() ||
+      getCodeGenOpts().hasDWARFExceptions())
+    return false;
 
   // IR-only tools may lack ARM MC support. Preserve the cleanup in that case
   // so the eventual backend can validate the exit.
-  return !STI || STI->checkFeatures("+v7,-mclass");
+  return checkZeroizeTargetFeatures(GD, "+v7,-mclass", /*IfUnknown=*/true);
+}
+
+bool CodeGenModule::hasZeroizeHardenedReturn(GlobalDecl GD,
+                                             llvm::Function *Fn) {
+  // SESES implies LVI control-flow integrity in the backend.
+  if (getTriple().isX86())
+    return checkZeroizeTargetFeatures(GD, "+lvi-cfi", /*IfUnknown=*/false);
+  if (!getTriple().isAArch64())
+    return false;
+
+  // Fn may predate the definition's target attribute.
+  getTargetCodeGenInfo().setTargetAttributes(GD.getDecl(), Fn, *this);
+  return Fn->hasFnAttribute("sign-return-address") ||
+         Fn->hasFnAttribute("ptrauth-returns");
 }
 
 namespace {
@@ -531,6 +549,10 @@ void CodeGenFunction::PushZeroizeUnwindCleanup(GlobalDecl GD) {
   const auto *Proto = FD->getType()->getAs<FunctionProtoType>();
   if (!Proto || Proto->canThrow() != CT_Can ||
       isDynamicExceptionSpec(Proto->getExceptionSpecType()))
+    return;
+
+  // The backends reject a resuming cleanup alongside a hardened return.
+  if (CGM.hasZeroizeHardenedReturn(GD, CurFn))
     return;
 
   // The ARM cleanup protocol covers LLVM's C convention only. Clang names

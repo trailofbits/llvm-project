@@ -8915,7 +8915,12 @@ Dynamic or realigned frames, other personalities, other calling conventions,
 basic-block sections, functions reserving X1 or X21, and the other documented
 unsupported AArch64 layouts and instrumentation remain outside the local helper
 protocol. An exception that propagates directly out of a call without a
-cleanup bypasses clearing. See the LLVM IR
+cleanup bypasses clearing. Clang does not add its implicit cleanup to functions
+with a return hardened by ``-mlvi-cfi``, ``-mlvi-hardening`` or ``-mseses`` on
+X86-64, or with return-address signing on AArch64. Their ordinary returns are
+cleared, but an exception that leaves such a function bypasses clearing. A
+source-level cleanup in such a function is diagnosed as unsupported. See the
+LLVM IR
 ``zeroize-stack`` and ``zeroize-flags`` documentation for the target limits.
 Register clearing uses the target implementation of ``zero_call_used_regs("all")``.
 Return-value registers and registers preserved by the calling convention are

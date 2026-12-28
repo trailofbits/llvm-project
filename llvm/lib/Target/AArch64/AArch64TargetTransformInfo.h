@@ -85,6 +85,8 @@ public:
   bool areInlineCompatible(const Function *Caller,
                            const Function *Callee) const override;
 
+  bool useFastCCForInternalCall(Function &F) const override;
+
   bool areTypesABICompatible(const Function *Caller, const Function *Callee,
                              ArrayRef<Type *> Types) const override;
 

@@ -1489,6 +1489,15 @@ public:
   /// Whether the function target supports the ARM EHABI zeroization cleanup.
   bool hasZeroizeEHABITarget(GlobalDecl GD);
 
+  /// Whether the function has an LVI-hardened or signed return. On AArch64,
+  /// applies the definition's target attributes to \p Fn.
+  bool hasZeroizeHardenedReturn(GlobalDecl GD, llvm::Function *Fn);
+
+  /// Whether the function's subtarget satisfies \p Features. Returns
+  /// \p IfUnknown without MC support for the target.
+  bool checkZeroizeTargetFeatures(GlobalDecl GD, StringRef Features,
+                                  bool IfUnknown);
+
   /// Set the LLVM function attributes (sext, zext, etc).
   void SetLLVMFunctionAttributes(GlobalDecl GD, const CGFunctionInfo &Info,
                                  llvm::Function *F, bool IsThunk);
