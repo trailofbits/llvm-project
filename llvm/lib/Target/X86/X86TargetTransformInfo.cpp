@@ -7669,6 +7669,10 @@ bool X86TTIImpl::isProfitableToSinkOperands(Instruction *I,
 }
 
 bool X86TTIImpl::useFastCCForInternalCall(Function &F) const {
+  // The zeroizing LVI return supports only the C convention.
+  if (F.hasZeroizeStack() && ST->useLVIControlFlowIntegrity())
+    return false;
+
   bool HasEGPR = ST->hasEGPR();
   const TargetMachine &TM = getTLI()->getTargetMachine();
 
