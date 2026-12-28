@@ -2715,6 +2715,8 @@ fn -> other_fn -> other_fn ; fn is norecurse
     selects. An authenticated tail call clears X16 and X17 likewise, except
     the target or discriminator that its branch reads. The machine outliner
     does not outline from a function with this request.
+    Under AArch64 speculative load hardening, X16 holds the hardening mask until
+    the exit and is then cleared if the mode selects it.
 
     On AArch64 ELF, Darwin and Windows, a non-streaming function using the C
     or fast calling convention with FP enabled can preserve D8–D15 while

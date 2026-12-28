@@ -262,11 +262,11 @@ define void @kcfi_bti_used(ptr %target) "branch-target-enforcement" "zero-call-u
   ret void
 }
 
-; Speculative load hardening reserves X16 for its taint mask. X17 is still
-; selected.
+; Speculative load hardening reserves X16, but its mask is dead at the exit.
 define void @auth_reserved_x16(ptr %target) speculative_load_hardening #1 {
 ; CHECK-LABEL: auth_reserved_x16:
 ; CHECK: mov sp, x17
+; CHECK: mov x16, xzr
 ; CHECK-NEXT: mov x17, xzr
 ; CHECK-NEXT: braaz x0
   tail call void %target() [ "ptrauth"(i32 0, i64 0) ]

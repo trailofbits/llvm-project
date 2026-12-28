@@ -315,7 +315,10 @@ bool llvm::clearsAArch64ExitScratch(const MachineFunction &MF, MCRegister Reg) {
   if (Kind == ZeroCallUsedRegsKind::Skip || F.hasFnAttribute(Attribute::Naked))
     return false;
   const MachineRegisterInfo &MRI = MF.getRegInfo();
-  if (MRI.isReserved(Reg))
+  // Speculative load hardening reserves X16 but does not need it at exits.
+  bool IsTaint = Reg == AArch64::X16 &&
+                 F.hasFnAttribute(Attribute::SpeculativeLoadHardening);
+  if (MRI.isReserved(Reg) && !IsTaint)
     return false;
   const auto &TRI = *MF.getSubtarget().getRegisterInfo();
   for (const MCPhysReg *CSR = MRI.getCalleeSavedRegs(); *CSR; ++CSR)

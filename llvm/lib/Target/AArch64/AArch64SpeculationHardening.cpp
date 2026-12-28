@@ -91,6 +91,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "AArch64Subtarget.h"
+#include "AArch64Zeroization.h"
 #include "Utils/AArch64BaseInfo.h"
 #include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/SmallVector.h"
@@ -142,6 +143,7 @@ private:
   BitVector RegsAlreadyMasked;
 
   bool functionUsesHardeningRegister(MachineFunction &MF) const;
+  bool clearTaintRegAtExits(MachineFunction &MF) const;
   bool instrumentControlFlow(MachineBasicBlock &MBB,
                              bool &UsesFullSpeculationBarrier);
   bool endsWithCondControlFlow(MachineBasicBlock &MBB, MachineBasicBlock *&TBB,
@@ -690,6 +692,42 @@ bool AArch64SpeculationHardening::runOnMachineFunction(MachineFunction &MF) {
         lowerSpeculationSafeValuePseudos(MBB, UsesFullSpeculationBarrier);
   }
 
+  Modified |= clearTaintRegAtExits(MF);
+
+  return Modified;
+}
+
+// Frame lowering skips the reserved taint register when it clears registers.
+bool AArch64SpeculationHardening::clearTaintRegAtExits(
+    MachineFunction &MF) const {
+  if (!clearsAArch64ExitScratch(MF, MisspeculatingTaintReg))
+    return false;
+
+  bool Modified = false;
+  for (MachineBasicBlock &MBB : MF) {
+    for (MachineInstr &MI : MBB) {
+      bool IsResume = MBB.succ_empty() && isAArch64ZeroizeUnwindResume(MI);
+      if ((!MI.isReturn() && !IsResume) ||
+          MI.readsRegister(MisspeculatingTaintReg, TRI))
+        continue;
+      // Keep the clear out of a recorded Windows epilogue.
+      MachineBasicBlock::iterator InsertPt = MI;
+      for (auto I = InsertPt; MI.isReturn() && I != MBB.begin();)
+        if ((--I)->getOpcode() == AArch64::SEH_EpilogStart) {
+          InsertPt = I;
+          break;
+        }
+      BuildMI(MBB, InsertPt, MI.getDebugLoc(), TII->get(AArch64::MOVZXi),
+              MisspeculatingTaintReg)
+          .addImm(0)
+          .addImm(0);
+      // Keep later passes from removing it.
+      BuildMI(MBB, MI, MI.getDebugLoc(), TII->get(TargetOpcode::FAKE_USE))
+          .addReg(MisspeculatingTaintReg, RegState::Implicit);
+      MF.setHasFakeUses(true);
+      Modified = true;
+    }
+  }
   return Modified;
 }
 
