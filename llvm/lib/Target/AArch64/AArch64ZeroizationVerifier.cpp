@@ -81,6 +81,8 @@ RegisterBits eligibleRegisters(const MachineFunction &MF) {
   const auto &STI = MF.getSubtarget<AArch64Subtarget>();
   const auto &TRI = *STI.getRegisterInfo();
   BitVector Selectable = TRI.getAllocatableSet(MF);
+  if (clearsAArch64ExitScratch(MF, AArch64::X16))
+    Selectable.set(AArch64::X16);
   LiveRegUnits Preserved(TRI);
   Preserved.addReg(TRI.getRARegister());
   uint8_t SavedLow = 0;

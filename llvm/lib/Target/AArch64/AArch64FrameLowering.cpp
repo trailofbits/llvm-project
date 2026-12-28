@@ -1291,6 +1291,10 @@ void AArch64FrameLowering::emitZeroCallUsedRegs(
     // The verifier tracks fixed-width registers even on a target with SME.
     BitVector VerifiedRegs = GPRsToZero;
     VerifiedRegs |= FPRsToZero;
+    // Speculative load hardening clears its reserved X16 later.
+    if (Live.available(AArch64::X16) &&
+        clearsAArch64ExitScratch(MF, AArch64::X16))
+      VerifiedRegs.set(AArch64::X16);
     for (MachineInstr &MI : make_range(MBBI, MBB.end()))
       if (isOrdinaryZeroizeReturn(MI) || isAArch64ZeroizeShadowResume(MI) ||
           isAArch64ZeroizeCarrierResume(MI))
